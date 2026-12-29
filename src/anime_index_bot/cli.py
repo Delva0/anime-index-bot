@@ -1,0 +1,367 @@
+"""Command-line interface for `anime-index-bot` (`anime-index` / `python -m anime_index_bot`)."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import datetime as _dt
+import json
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+from .catalog import (
+    CatalogItem,
+    build_sibling_tv_cutoff_map,
+    export_catalog,
+    find_default_catalog,
+    is_unaired,
+    load_catalog,
+    parse_iso_date,
+    partition_shard,
+    sample_stratified,
+)
+from .report import generate_audit_report
+from .rules import DEFAULT_MAX_CANDIDATES
+from .store import (
+    compile_sqlite,
+    load_all_manifest_records,
+    load_overrides,
+    merge_shard_dirs,
+    upsert_manifest_records,
+)
+from .trackers import TrackerRateLimiter, build_http_clients, resolve_proxy_url
+from .verifier import build_and_verify_item, verify_manifest
+
+
+def _cmd_export_catalog(args: argparse.Namespace) -> int:
+    db_path = Path(args.db)
+    out_path = Path(args.out)
+    count = export_catalog(db_path, out_path)
+    size_kb = out_path.stat().st_size / 1024.0
+    print(f"[export-catalog] Exported {count} items from {db_path} -> {out_path} ({size_kb:.1f} KiB)", flush=True)
+    return 0
+
+
+def _select_sync_targets(
+    catalog: list[CatalogItem],
+    args: argparse.Namespace,
+    today: _dt.date,
+) -> list[CatalogItem]:
+    items = list(catalog)
+
+    if args.ids:
+        by_id = {it.id: it for it in items}
+        missing_ids = [i for i in args.ids if i not in by_id]
+        if missing_ids:
+            print(f"[sync] Warning: IDs not found in catalog: {', '.join(missing_ids)}", file=sys.stderr, flush=True)
+        items = [by_id[i] for i in args.ids if i in by_id]
+    else:
+        if args.year:
+            want_years = set(args.year)
+            items = [it for it in items if it.year in want_years]
+        if args.recent_days is not None:
+            cutoff = today - _dt.timedelta(days=max(0, int(args.recent_days)))
+            filtered: list[CatalogItem] = []
+            for it in items:
+                dt = parse_iso_date(it.date)
+                if dt is not None and cutoff <= dt <= today:
+                    filtered.append(it)
+            items = filtered
+
+    if args.aired_only:
+        items = [it for it in items if not is_unaired(it, today=today)]
+
+    if args.sample_stratified is not None:
+        items = sample_stratified(items, int(args.sample_stratified), seed=int(args.seed), today=today)
+
+    if args.shard:
+        items = partition_shard(items, args.shard)
+
+    if args.limit is not None and args.limit >= 0:
+        items = items[: int(args.limit)]
+
+    return items
+
+
+async def _run_sync_async(args: argparse.Namespace) -> int:
+    mdir = Path(args.manifest_dir)
+    shards_dir = mdir / "shards"
+    today = _dt.date.today()
+
+    cat_path = Path(args.catalog) if args.catalog else find_default_catalog(mdir)
+    catalog = load_catalog(cat_path)
+    sibling_tv_map = build_sibling_tv_cutoff_map(catalog)
+    targets = _select_sync_targets(catalog, args, today)
+
+    existing = load_all_manifest_records(shards_dir)
+    overrides = load_overrides(mdir / "overrides.json")
+
+    if not args.force:
+        todo: list[CatalogItem] = []
+        for it in targets:
+            cur = existing.get(it.id)
+            if cur is None:
+                todo.append(it)
+                continue
+            cur_status = str(cur.get("status") or "")
+            if cur_status == "unaired" and not is_unaired(it, today=today):
+                todo.append(it)
+                continue
+            if args.refresh_missing and cur_status == "missing":
+                todo.append(it)
+                continue
+        targets = todo
+
+    proxy_eff = resolve_proxy_url(args.proxy)
+    print(
+        f"[sync] Catalog={cat_path.name} ({len(catalog)} items), targets={len(targets)}, "
+        f"existing={len(existing)}, concurrency={args.concurrency}, "
+        f"max_candidates={args.max_candidates}, boxset_probe={args.boxset_probe}, "
+        f"network={'proxy' if proxy_eff else 'direct'}",
+        flush=True,
+    )
+    if not targets:
+        return 0
+
+    clients = build_http_clients(args.proxy)
+    rate_limiter = TrackerRateLimiter(enabled=True)
+    sem = asyncio.Semaphore(max(1, min(8, int(args.concurrency))))
+    pending_writes: dict[str, dict[str, Any]] = {}
+    write_lock = asyncio.Lock()
+    counts = {"ok": 0, "missing": 0, "unaired": 0}
+    total_cands = 0
+    total_probes = 0
+    done_cnt = 0
+    t0 = time.perf_counter()
+
+    async def _flush_batch() -> None:
+        async with write_lock:
+            if not pending_writes:
+                return
+            batch = dict(pending_writes)
+            pending_writes.clear()
+        upsert_manifest_records(shards_dir, batch)
+
+    async def _worker(it: CatalogItem) -> None:
+        nonlocal done_cnt, total_cands, total_probes
+        async with sem:
+            prev_rec = None if args.replace else existing.get(it.id)
+            rec = await build_and_verify_item(
+                clients=clients,
+                item=it,
+                overrides=overrides,
+                existing_record=prev_rec,
+                today=today,
+                max_candidates=int(args.max_candidates),
+                boxset_probe=int(args.boxset_probe),
+                sibling_tv_after=sibling_tv_map.get(it.id, ""),
+                rate_limiter=rate_limiter,
+            )
+            st = str(rec.get("status") or "missing")
+            counts[st] = counts.get(st, 0) + 1
+            cands = rec.get("candidates") or []
+            total_cands += len(cands)
+            probes = int(rec.get("boxset_probes") or 0)
+            total_probes += probes
+            done_cnt += 1
+            if cands:
+                packs = sum(1 for c in cands if (c.get("meta") or {}).get("is_pack"))
+                zh_cnt = sum(1 for c in cands if (c.get("meta") or {}).get("has_zh"))
+                max_s = max(int(c.get("seeders") or 0) for c in cands)
+                p_info = f"cands={len(cands)} packs={packs} zh={zh_cnt} maxS={max_s}" + (f" probe={probes}" if probes else "")
+            else:
+                notes = ",".join(rec.get("audit_notes") or [])
+                p_info = notes or "empty"
+            print(
+                f"  [{done_cnt}/{len(targets)}] {it.id} ({it.year or '—'} {it.platform}) "
+                f"{it.title[:28]} -> {st} ({p_info})",
+                flush=True,
+            )
+            need_flush = False
+            async with write_lock:
+                pending_writes[it.id] = rec
+                if len(pending_writes) >= 25:
+                    need_flush = True
+            if need_flush:
+                await _flush_batch()
+
+    try:
+        await asyncio.gather(*(_worker(it) for it in targets))
+        await _flush_batch()
+    finally:
+        for c in clients:
+            await c.aclose()
+
+    elapsed = time.perf_counter() - t0
+    avg_c = (total_cands / counts["ok"]) if counts["ok"] > 0 else 0.0
+    per_item = (elapsed / len(targets)) if targets else 0.0
+    print(
+        f"[sync] Completed {len(targets)} items in {elapsed:.1f}s ({per_item:.2f}s/item): "
+        f"ok={counts['ok']} (total_cands={total_cands}, avg={avg_c:.1f}/ok, boxset_probes={total_probes}), "
+        f"missing={counts['missing']}, unaired={counts['unaired']}",
+        flush=True,
+    )
+    return 0
+
+
+def _cmd_sync(args: argparse.Namespace) -> int:
+    return asyncio.run(_run_sync_async(args))
+
+
+def _cmd_merge_shards(args: argparse.Namespace) -> int:
+    target = Path(args.manifest_dir) / "shards"
+    sources = [Path(p) for p in args.inputs]
+    total = merge_shard_dirs(sources, target, max_candidates=int(args.max_candidates))
+    print(f"[merge-shards] Monotonically merged {len(sources)} shard dirs -> {target} ({total} total items)", flush=True)
+    return 0
+
+
+def _load_optional_catalog_map(mdir: Path, explicit_catalog: str | None) -> dict[str, CatalogItem] | None:
+    if explicit_catalog:
+        return {it.id: it for it in load_catalog(Path(explicit_catalog))}
+    for cand in (mdir / "catalog.jsonl.gz", mdir / "catalog.jsonl"):
+        if cand.exists():
+            return {it.id: it for it in load_catalog(cand)}
+    return None
+
+
+def _cmd_verify(args: argparse.Namespace) -> int:
+    mdir = Path(args.manifest_dir)
+    cat_map = _load_optional_catalog_map(mdir, args.catalog)
+
+    rep = verify_manifest(mdir, catalog_by_id=cat_map)
+    if args.json:
+        print(json.dumps(rep.to_dict(), ensure_ascii=False, indent=2))
+    else:
+        st = rep.stats
+        verdict = "PASS" if rep.ok else "FAIL"
+        print(
+            f"[verify] {verdict} ({rep.elapsed_ms}ms) | shards={st.get('shard_files', 0)} "
+            f"items={st.get('total_items', 0)} (ok={st.get('ok', 0)}, missing={st.get('missing', 0)}, "
+            f"unaired={st.get('unaired', 0)}) | candidates={st.get('total_candidates', 0)} "
+            f"(avg={st.get('avg_candidates_per_ok', 0)}/ok, >=5:{st.get('ok_with_5plus', 0)}, "
+            f">=10:{st.get('ok_with_10plus', 0)}) | "
+            f"errors={len(rep.errors)} warnings={len(rep.warnings)}",
+            flush=True,
+        )
+        for e in rep.errors[:50]:
+            print(f"  ERROR   [{e.code}] {e.item_id} ({e.shard}): {e.message}", file=sys.stderr, flush=True)
+        if len(rep.errors) > 50:
+            print(f"  ... and {len(rep.errors) - 50} more errors", file=sys.stderr, flush=True)
+        for w in rep.warnings[:30]:
+            print(f"  WARNING [{w.code}] {w.item_id} ({w.shard}): {w.message}", flush=True)
+        if len(rep.warnings) > 30:
+            print(f"  ... and {len(rep.warnings) - 30} more warnings", flush=True)
+
+    if args.strict and not rep.ok:
+        return 1
+    if args.fail_on_warnings and rep.warnings:
+        return 1
+    return 0
+
+
+def _cmd_compile(args: argparse.Namespace) -> int:
+    mdir = Path(args.manifest_dir)
+    if not args.skip_verify:
+        rep = verify_manifest(mdir, catalog_by_id=_load_optional_catalog_map(mdir, None))
+        if not rep.ok:
+            print(f"[compile] Refusing to compile: manifest failed verification with {len(rep.errors)} error(s).", file=sys.stderr)
+            for e in rep.errors[:20]:
+                print(f"  ERROR [{e.code}] {e.item_id} ({e.shard}): {e.message}", file=sys.stderr)
+            return 1
+    res = compile_sqlite(mdir, Path(args.out))
+    size_kb = res["size_bytes"] / 1024.0
+    print(
+        f"[compile] Built {res['out_db']} ({size_kb:.1f} KiB) | "
+        f"items={res['total_items']} (ok={res['ok_items']}, missing={res['missing_items']}, "
+        f"unaired={res['unaired_items']}), candidates={res['total_candidates']}",
+        flush=True,
+    )
+    return 0
+
+
+def _cmd_report(args: argparse.Namespace) -> int:
+    mdir = Path(args.manifest_dir)
+    cat_map = _load_optional_catalog_map(mdir, None)
+    vrep = verify_manifest(mdir, catalog_by_id=cat_map)
+    out = generate_audit_report(mdir, Path(args.out), verification=vrep)
+    print(f"[report] Wrote human-reviewable full-pool audit report -> {out}", flush=True)
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="anime-index",
+        description="Low-cost full-catalog anime static magnet pool bot (Schema v2 — Public Full Pool).",
+    )
+    sub = p.add_subparsers(dest="command", required=True)
+
+    # export-catalog
+    pe = sub.add_parser("export-catalog", help="Export read-only Bangumi anime.db -> compact manifest/catalog.jsonl.gz")
+    pe.add_argument(
+        "--db",
+        default=r"D:\Projects\General\select-anything\data\pools\anime.db",
+        help="Read-only path to Bangumi anime.db",
+    )
+    pe.add_argument("--out", default="manifest/catalog.jsonl.gz", help="Output .jsonl.gz or .jsonl path")
+    pe.set_defaults(func=_cmd_export_catalog)
+
+    # sync
+    ps = sub.add_parser("sync", help="Collect ample valid magnets into the low-cost static full pool (monotonic union)")
+    ps.add_argument("--manifest-dir", default="manifest", help="Manifest root directory (contains shards/ and overrides.json)")
+    ps.add_argument("--catalog", default=None, help="Path to catalog.jsonl.gz or anime.db (auto-detected if omitted)")
+    ps.add_argument("--ids", nargs="+", default=None, help="Specific Bangumi IDs (e.g. bgm:328609 bgm:400602)")
+    ps.add_argument("--year", type=int, action="append", default=None, help="Filter by release year (repeatable)")
+    ps.add_argument("--recent-days", type=int, default=None, help="Filter to items aired within last N days")
+    ps.add_argument("--sample-stratified", type=int, default=None, help="Deterministically sample N items stratified by era & platform/NSFW")
+    ps.add_argument("--seed", type=int, default=42, help="Random seed for --sample-stratified (default: 42)")
+    ps.add_argument("--shard", default=None, help="1-indexed CI matrix shard slice K/M (e.g. 1/8)")
+    ps.add_argument("--aired-only", action="store_true", help="Exclude unaired future items before sampling/syncing")
+    ps.add_argument("--force", action="store_true", help="Re-sync existing items (monotonically unioning new hashes)")
+    ps.add_argument("--replace", action="store_true", help="With --force, discard previous candidates instead of monotonic union")
+    ps.add_argument("--refresh-missing", action="store_true", help="Also re-check existing `missing` items")
+    ps.add_argument("--concurrency", type=int, default=3, help="Concurrent anime queries (1..8, default: 3)")
+    ps.add_argument("--max-candidates", type=int, default=DEFAULT_MAX_CANDIDATES, help=f"Max candidates per anime (default: {DEFAULT_MAX_CANDIDATES})")
+    ps.add_argument("--boxset-probe", type=int, default=2, help="Max `.torrent` probes ONLY for ambiguous boxsets when direct hits < 2 (0 = strict zero .torrent downloads)")
+    ps.add_argument("--proxy", default=None, help="Optional HTTP/HTTPS proxy URL (auto-detects env; direct when unset)")
+    ps.add_argument("--limit", type=int, default=None, help="Optional max items cap after selection")
+    ps.set_defaults(func=_cmd_sync)
+
+    # merge-shards
+    pm = sub.add_parser("merge-shards", help="Deterministically merge shard directories with monotonic info_hash union")
+    pm.add_argument("--manifest-dir", default="manifest", help="Target manifest root directory")
+    pm.add_argument("--max-candidates", type=int, default=DEFAULT_MAX_CANDIDATES, help=f"Max candidates per anime (default: {DEFAULT_MAX_CANDIDATES})")
+    pm.add_argument("inputs", nargs="+", help="One or more shard directories to merge into manifest/shards")
+    pm.set_defaults(func=_cmd_merge_shards)
+
+    # verify
+    pv = sub.add_parser("verify", help="Run zero-network deterministic quality-gate audit over entire full-pool manifest")
+    pv.add_argument("--manifest-dir", default="manifest", help="Manifest root directory")
+    pv.add_argument("--catalog", default=None, help="Optional catalog path for cross-checking aliases & unaired status")
+    pv.add_argument("--strict", action="store_true", help="Exit non-zero on ANY quality-gate error")
+    pv.add_argument("--fail-on-warnings", action="store_true", help="Also exit non-zero on warnings")
+    pv.add_argument("--json", action="store_true", help="Output structured JSON report")
+    pv.set_defaults(func=_cmd_verify)
+
+    # compile
+    pc = sub.add_parser("compile", help="Compile verified full-pool manifest shards into compact SQLite dist/anime_pool.db")
+    pc.add_argument("--manifest-dir", default="manifest", help="Manifest root directory")
+    pc.add_argument("--out", default="dist/anime_pool.db", help="Output SQLite DB path")
+    pc.add_argument("--skip-verify", action="store_true", help="Skip pre-compile strict verification gate")
+    pc.set_defaults(func=_cmd_compile)
+
+    # report
+    pr = sub.add_parser("report", help="Generate human-reviewable Full-Pool audit & abundance report")
+    pr.add_argument("--manifest-dir", default="manifest", help="Manifest root directory")
+    pr.add_argument("--out", default="reports/audit_report.md", help="Output Markdown path")
+    pr.set_defaults(func=_cmd_report)
+
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    return int(args.func(args))

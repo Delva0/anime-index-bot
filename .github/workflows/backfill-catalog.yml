@@ -1,0 +1,137 @@
+name: Backfill Full Catalog & Compile SQLite
+
+on:
+  schedule:
+    - cron: "0 5 * * 0"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Force re-sync existing items (monotonically unioning new hashes)"
+        type: boolean
+        required: false
+        default: false
+      refresh_missing:
+        description: "Re-attempt missing items"
+        type: boolean
+        required: false
+        default: true
+      limit_per_shard:
+        description: "Optional max items per shard (leave empty for full backfill)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: backfill-catalog
+  cancel-in-progress: false
+
+jobs:
+  sync-shard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install anime-index-bot
+        run: python -m pip install --upgrade pip && python -m pip install -e .
+
+      - name: Sync catalog shard ${{ matrix.shard }}/8
+        env:
+          INPUT_FORCE: ${{ github.event.inputs.force }}
+          INPUT_REFRESH: ${{ github.event.inputs.refresh_missing }}
+          INPUT_LIMIT: ${{ github.event.inputs.limit_per_shard }}
+        run: |
+          ARGS="--manifest-dir manifest --shard ${{ matrix.shard }}/8 --concurrency 3"
+          if [ "$INPUT_FORCE" = "true" ]; then
+            ARGS="$ARGS --force"
+          fi
+          if [ "$INPUT_REFRESH" != "false" ]; then
+            ARGS="$ARGS --refresh-missing"
+          fi
+          if [ -n "$INPUT_LIMIT" ]; then
+            ARGS="$ARGS --limit $INPUT_LIMIT"
+          fi
+          anime-index sync $ARGS
+
+      - name: Verify shard output
+        run: anime-index verify --strict --manifest-dir manifest
+
+      - name: Upload shard directory artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: shards-part-${{ matrix.shard }}
+          path: manifest/shards/*.jsonl
+          if-no-files-found: ignore
+          retention-days: 3
+
+  merge-and-compile:
+    needs: sync-shard
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install anime-index-bot
+        run: python -m pip install --upgrade pip && python -m pip install -e .
+
+      - name: Download all shard artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: shards-part-*
+          path: _incoming_shards
+
+      - name: Merge shards deterministically
+        run: |
+          shopt -s nullglob
+          DIRS=(_incoming_shards/shards-part-*)
+          if [ "${#DIRS[@]}" -gt 0 ]; then
+            anime-index merge-shards --manifest-dir manifest "${DIRS[@]}"
+          fi
+
+      - name: Strict offline manifest verification
+        run: anime-index verify --strict --manifest-dir manifest
+
+      - name: Compile compact SQLite release asset
+        run: anime-index compile --manifest-dir manifest --out dist/anime_pool.db
+
+      - name: Generate audit report
+        run: anime-index report --manifest-dir manifest --out reports/audit_report.md
+
+      - name: Upload SQLite DB & audit report
+        uses: actions/upload-artifact@v4
+        with:
+          name: anime-pool-release
+          path: |
+            dist/anime_pool.db
+            reports/audit_report.md
+          retention-days: 30
+
+      - name: Commit merged manifest shards
+        run: |
+          git config user.name "anime-index-bot[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add manifest/shards/
+          if git diff --cached --quiet; then
+            echo "No manifest changes to commit."
+            exit 0
+          fi
+          git commit -m "chore(manifest): weekly catalog backfill ($(date -u +%Y-%m-%d))"
+          git push

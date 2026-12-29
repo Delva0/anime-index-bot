@@ -39,6 +39,7 @@ from anime_index_bot.rules import (
     check_temporal_physics,
     check_universal_size_bounds,
     compute_title_relevance,
+    distinguishing_tail_queries,
     extract_chapter_num,
     extract_romaji_from_hits,
     extract_season_num,
@@ -568,6 +569,18 @@ class TestGeneralRulesAndFullPoolLogic(unittest.TestCase):
         self.assertNotIn("Battery", refs_bat)
         refs_sex = build_strict_ref_titles(title="目色", orig="めじょく", aliases=("めじょく Sextra Credit",), platform="OVA")
         self.assertIn("Sextra Credit", refs_sex)
+
+        # 10. Stage-2 distinguishing subtitle-tail helper extracts high-specificity tails only
+        zt, gt = distinguishing_tail_queries(
+            title="世界名作童话 十二个月",
+            orig="世界名作童話 森は生きている",
+            aliases=("The Forest Is Alive",),
+        )
+        self.assertEqual(zt, "十二个月")
+        self.assertEqual(gt, "森は生きている")
+        # Short / non-specific tails are ignored
+        zt2, gt2 = distinguishing_tail_queries(title="某番 TV", orig="SomeShow OVA")
+        self.assertEqual((zt2, gt2), ("", ""))
 
 
 class TestTrackerParsers(unittest.TestCase):

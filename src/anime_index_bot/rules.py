@@ -1533,6 +1533,34 @@ def short_head_query(q: str) -> str:
     return ""
 
 
+def distinguishing_tail_queries(
+    *,
+    title: str,
+    orig: str = "",
+    aliases: list[str] | tuple[str, ...] = (),
+) -> tuple[str, str]:
+    """Return `(zh_tail, global_tail)` high-specificity subtitle tails for Stage-2 BT retrieval
+    when full anthology/franchise titles return 0 hits (retrieval ONLY — never added to `strict_refs`!)."""
+    zh_tail = ""
+    gl_tail = ""
+
+    def _is_specific(t: str) -> bool:
+        c = clean_query_title(t)
+        return len(cjk_chars(c)) >= 4 or len(latin_tokens(c)) >= 2
+
+    _, t_zh = _split_head_and_distinguishing_tail(title)
+    if t_zh and _is_specific(t_zh):
+        zh_tail = clean_query_title(t_zh)
+
+    for src in (orig, *(aliases or ())):
+        _, t_gl = _split_head_and_distinguishing_tail(str(src or ""))
+        if t_gl and _is_specific(t_gl):
+            gl_tail = clean_query_title(t_gl)
+            break
+
+    return zh_tail, gl_tail
+
+
 def extract_romaji_from_hits(candidates: list[dict[str, Any]]) -> str:
     """Stage-2 auto-Romaji extraction from high-confidence Stage-1 CJK bilingual fansub titles.
 

@@ -32,6 +32,7 @@ from .rules import (
     clean_query_title,
     clean_ws,
     compute_title_relevance,
+    distinguishing_tail_queries,
     extract_franchise_and_subtitles,
     extract_romaji_from_hits,
     format_size,
@@ -955,6 +956,16 @@ async def search_anime_trackers(
             if q_cand and q_cand.lower() not in tried_nyaa:
                 tried_nyaa.add(q_cand.lower())
                 stage2_tasks.append(_q_nyaa(q_cand))
+
+        # Subtitle-tail fallback ONLY when Stage 1 yielded 0 hits (solves anthology / underscore-glued titles;
+        # retrieval ONLY — every returned release must still pass full `strict_refs` + universal gates!)
+        if len(strict_hits) == 0:
+            zh_tail, gl_tail = distinguishing_tail_queries(title=item.title, orig=item.orig, aliases=item.aliases)
+            if zh_tail and zh_tail not in (queries["zh"], queries["zh_core"]):
+                stage2_tasks.append(_q_dmhy(zh_tail))
+            if gl_tail and gl_tail.lower() not in tried_nyaa:
+                tried_nyaa.add(gl_tail.lower())
+                stage2_tasks.append(_q_nyaa(gl_tail))
 
         # Auto-Romaji ONLY when catalog refs have NO native Latin title (prevents genre-tag poisoning
         # like `hentai` or `legenda em hardsub` on items that already have real English/Romaji aliases!)

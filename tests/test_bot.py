@@ -35,6 +35,7 @@ from anime_index_bot.rules import (
     build_magnet,
     build_search_queries,
     build_strict_ref_titles,
+    check_candidate_universal_gates,
     check_season_and_format,
     check_temporal_physics,
     check_universal_size_bounds,
@@ -927,6 +928,39 @@ class TestStoreVerifierCompileAndE2E(unittest.TestCase):
                 self.assertTrue(any("900.torrent" in r for r in requests_seen[reqs_before_box:]))
 
         asyncio.run(_run())
+
+    def test_18k_backfill_zero_collision_general_guards(self) -> None:
+        # 1. Single-word Latin titles must NOT match unrelated multi-word or single-letter-suffixed titles
+        self.assertLess(compute_title_relevance("[SubsPlease] Kyoufu Collector - 12 (1080p)", ["Collector"]), 0.55)
+        self.assertLess(compute_title_relevance("[AkihitoSubs] Blend S [BD 1080p]", ["BLEND"]), 0.55)
+        self.assertLess(compute_title_relevance("[Cleo] Fuyu no Sonata | Winter Sonata [720p]", ["SONATA"]), 0.55)
+        self.assertLess(compute_title_relevance("[Cleo] 91 Days [BD 1080p]", ["DAYS"]), 0.55)
+        self.assertLess(compute_title_relevance("[Judas] Magi (Seasons 1-2) [BD 1080p]", ["The Seasons"]), 0.55)
+        self.assertGreaterEqual(compute_title_relevance("[Afro] Metropolis (2001) [BD 720p]", ["Metropolis"]), 0.90)
+
+        # 2. Trailing Latin subtitle after CJK, dash subtitles, colon heads, and 3-word Latin completeness
+        self.assertLess(compute_title_relevance("[雪飘][名探侦プリキュア！/名侦探光之美少女！][BDrip]", ["光之美少女 Max Heart"]), 0.55)
+        self.assertNotIn("Resident Evil", build_strict_ref_titles(title="Resident Evil - Another Day", platform="其他"))
+        self.assertLess(compute_title_relevance("[Okay-Subs] Little Witch Academia S1 (BD 1080p)", ["Little Witch Chappy"]), 0.55)
+        self.assertLess(compute_title_relevance("[EMBER] Okitsura: Fell in Love with an Okinawan Girl [1080p]", ["The White Stripes: Fell in Love with a Girl"]), 0.55)
+
+        # 3. Pure format affixes (`剧场版`, `スペシャル`, `パイロットフィルム`) never match alone
+        self.assertLess(compute_title_relevance("[Prejudice-Studio] 剧场版「BanG Dream! Ave Mujica」", ["ICE〈劇場版〉"]), 0.55)
+        self.assertLess(compute_title_relevance("[Leopard-Raws] 薄桜鬼 黎明録 放送直前スペシャル.ts", ["いちご100% スペシャル"]), 0.55)
+        self.assertLess(compute_title_relevance("リボンの騎士 パイロットフィルム (DVD).avi", ["ルパン三世 パイロットフィルム"]), 0.55)
+
+        # 4. Leading group tag, SEO `(检索:...)`, episode-title brackets, repeated chars, hyphenated short titles, & undated 其他
+        self.assertLess(compute_title_relevance("[RAPE] Redo of Healer - 01 [1080p]", ["RAPE"]), 0.55)
+        self.assertLess(compute_title_relevance("[搬运] 欢迎来到加帕里公园 01-12 (检索:兽娘动物园/动物朋友)", ["兽娘动物园"]), 0.55)
+        self.assertLess(compute_title_relevance("【MCE】[异能的艾希斯][15(赤腕篇完结)][罪与罚 PART5][1080p]", ["罪与罚"]), 0.55)
+        self.assertLess(compute_title_relevance("[Warui] Ultra Maniac - 05 (Enigma) [480]", ["Enigma"]), 0.55)
+        self.assertLess(compute_title_relevance("【极影】某暗部的少女共栖 01-11", ["少女×少女×少女"]), 0.55)
+        self.assertLess(compute_title_relevance("[Nii-sama] Kono Yo no Hate de Koi wo Utau Shoujo YU-NO - 01-26", ["YU-NO"]), 0.55)
+        self.assertTrue(is_noise_release("萌王高清图包！[百变小樱/天使怪盗/幸运星]"))
+        self.assertTrue(check_candidate_universal_gates(
+            cand_title="Metropolis (BD 720p) [Afro]", platform="其他", anime_year=None, anime_date="",
+            item_title="Metropolis", item_orig="Metropolis",
+        ))
 
 
 if __name__ == "__main__":

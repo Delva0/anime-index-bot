@@ -626,6 +626,7 @@ async def search_anime_trackers(
     target_pool_size: int = 10,
     sibling_tv_after: str = "",
     rate_limiter: TrackerRateLimiter | None = None,
+    only_trackers: set[str] | None = None,
 ) -> dict[str, Any]:
     """Run Stage-1 & Stage-2 public tracker search for one `CatalogItem` and return neutral,
     universal-bad-filtered candidates along with exact query, rejection, and tracker-error telemetry."""
@@ -905,18 +906,30 @@ async def search_anime_trackers(
             if pending:
                 await asyncio.gather(*pending, return_exceptions=True)
 
+    allowed_tr = {t.strip().lower() for t in only_trackers if t.strip()} if only_trackers else None
+
+    def _tr_on(name: str) -> bool:
+        return allowed_tr is None or name.lower() in allowed_tr
+
     # Stage 1: Primary concurrent query (NEVER cancel Nyaa/Sukebei early when Mikan/DMHY finish first!)
-    stage1_tasks = [_q_mikan(queries["zh"]), _q_nyaa(queries["global"]), _q_dmhy(queries["zh"])]
-    if use_sukebei:
+    stage1_tasks: list[Any] = []
+    if _tr_on("mikan"):
+        stage1_tasks.append(_q_mikan(queries["zh"]))
+    if _tr_on("nyaa"):
+        stage1_tasks.append(_q_nyaa(queries["global"]))
+    if _tr_on("dmhy"):
+        stage1_tasks.append(_q_dmhy(queries["zh"]))
+    if use_sukebei and _tr_on("sukebei"):
         # Preserve `THE ANIMATION` in Stage-1 Sukebei query BEFORE over-stripping to generic 1-word core!
         orig_full = clean_query_title(item.orig)
         suke_q1 = orig_full or queries["global"] or queries["zh_core"]
         stage1_tasks.append(_q_sukebei(suke_q1, cat="1_1"))
         if queries["global"] and queries["global"].lower() != suke_q1.lower():
             stage1_tasks.append(_q_sukebei(queries["global"], cat="1_1"))
-    if item.year and len(latin_tokens(queries["global"])) == 1 and not cjk_chars(queries["global"]):
+    if _tr_on("nyaa") and item.year and len(latin_tokens(queries["global"])) == 1 and not cjk_chars(queries["global"]):
         stage1_tasks.append(_q_nyaa(f"{queries['global']} {item.year}"))
-    await _run_stage(stage1_tasks, hard_cap_s=18.0, allow_early_stop=False)
+    if stage1_tasks:
+        await _run_stage(stage1_tasks, hard_cap_s=18.0, allow_early_stop=False)
 
     # Stage 2: Expand pool until ample (`target_pool_size`, default 10) distinct candidates are collected
     strict_hits = [c for c in merged.values() if not c.get("needs_file_proof")]
@@ -930,60 +943,55 @@ async def search_anime_trackers(
         # Recency-overflow Season-1 fallback (e.g. Season 2 flooded page 1 of Mikan/DMHY -> 70 season_violation!)
         if reject_counts.get("season_violation", 0) >= 4 and len(strict_hits) == 0:
             if queries["zh_core"]:
-                stage2_tasks.append(_q_dmhy(f"{queries['zh_core']} 合集"))
-                stage2_tasks.append(_q_mikan(f"{queries['zh_core']} 01"))
-            if queries["global_core"]:
+                if _tr_on("dmhy"):
+                    stage2_tasks.append(_q_dmhy(f"{queries['zh_core']} 合集"))
+                if _tr_on("mikan"):
+                    stage2_tasks.append(_q_mikan(f"{queries['zh_core']} 01"))
+            if _tr_on("nyaa") and queries["global_core"]:
                 q_s1 = f"{queries['global_core']} S01"
                 tried_nyaa.add(q_s1.lower())
                 stage2_tasks.append(_q_nyaa(q_s1))
 
         if queries["zh_core"] and queries["zh_core"] != queries["zh"]:
-            stage2_tasks.append(_q_mikan(queries["zh_core"]))
-            stage2_tasks.append(_q_dmhy(queries["zh_core"]))
+            if _tr_on("mikan"):
+                stage2_tasks.append(_q_mikan(queries["zh_core"]))
+            if _tr_on("dmhy"):
+                stage2_tasks.append(_q_dmhy(queries["zh_core"]))
 
         # Franchise heads are used for RETRIEVAL / BOXSET RECALL ONLY — NEVER added to `extra_strict_refs`!
         zh_short = short_head_query(queries["zh_core"])
         if zh_short and zh_short not in (queries["zh"], queries["zh_core"]) and len(strict_hits) < 4:
-            stage2_tasks.append(_q_dmhy(zh_short))
-            stage2_tasks.append(_q_mikan(zh_short))
+            if _tr_on("dmhy"):
+                stage2_tasks.append(_q_dmhy(zh_short))
+            if _tr_on("mikan"):
+                stage2_tasks.append(_q_mikan(zh_short))
 
-        if len(strict_hits) < 6 and queries["zh"]:
+        if _tr_on("acgnx") and len(strict_hits) < 6 and queries["zh"]:
             stage2_tasks.append(_q_acgnx(queries["zh_core"] or queries["zh"]))
 
         orig_short = short_head_query(queries["orig_core"])
         global_short = short_head_query(queries["global_core"])
-        for q_cand in (queries["global_core"], queries["orig_core"], global_short, orig_short):
-            if q_cand and q_cand.lower() not in tried_nyaa:
-                tried_nyaa.add(q_cand.lower())
-                stage2_tasks.append(_q_nyaa(q_cand))
+        if _tr_on("nyaa"):
+            for q_cand in (queries["global_core"], queries["orig_core"], global_short, orig_short):
+                if q_cand and q_cand.lower() not in tried_nyaa:
+                    tried_nyaa.add(q_cand.lower())
+                    stage2_tasks.append(_q_nyaa(q_cand))
 
         # Subtitle-tail fallback ONLY when Stage 1 yielded 0 hits (solves anthology / underscore-glued titles;
         # retrieval ONLY — every returned release must still pass full `strict_refs` + universal gates!)
         if len(strict_hits) == 0:
             zh_tail, gl_tail = distinguishing_tail_queries(title=item.title, orig=item.orig, aliases=item.aliases)
-            if zh_tail and zh_tail not in (queries["zh"], queries["zh_core"]):
+            if _tr_on("dmhy") and zh_tail and zh_tail not in (queries["zh"], queries["zh_core"]):
                 stage2_tasks.append(_q_dmhy(zh_tail))
-            if gl_tail and gl_tail.lower() not in tried_nyaa:
+            if _tr_on("nyaa") and gl_tail and gl_tail.lower() not in tried_nyaa:
                 tried_nyaa.add(gl_tail.lower())
                 stage2_tasks.append(_q_nyaa(gl_tail))
 
-        # Auto-Romaji ONLY when catalog refs have NO native Latin title (prevents genre-tag poisoning
-        # like `hentai` or `legenda em hardsub` on items that already have real English/Romaji aliases!)
-        has_native_latin = any(len(latin_tokens(r)) >= 1 for r in strict_refs)
-        auto_romaji = "" if has_native_latin else extract_romaji_from_hits(strict_hits)
-        if auto_romaji and auto_romaji.lower() not in tried_nyaa:
-            ar_toks = latin_tokens(auto_romaji)
-            if re.fullmatch(r"[a-z\s'\-]+", auto_romaji) and (
-                len(ar_toks) >= 2 or (len(ar_toks) == 1 and len(ar_toks[0]) >= 7)
-            ):
-                tried_nyaa.add(auto_romaji.lower())
-                extra_strict_refs.append(auto_romaji)
-                queries["auto_romaji"] = auto_romaji
-                stage2_tasks.append(_q_nyaa(auto_romaji))
-            else:
-                auto_romaji = ""
+        # Note: `auto_romaji` is intentionally disabled from `extra_strict_refs` (18k backfill proved
+        # extracted Latin phrases like `high quality`/`re-encoded`/`sazae-san` poison unrelated shows).
+        auto_romaji = ""
 
-        if use_sukebei:
+        if use_sukebei and _tr_on("sukebei"):
             for sq in (queries["orig_core"], queries["global_core"], orig_short, global_short, queries["zh_core"], auto_romaji):
                 if sq and sq.lower() not in tried_suke:
                     tried_suke.add(sq.lower())

@@ -95,6 +95,7 @@ _NOISE_RE = re.compile(
     r"|OPテーマ|EDテーマ|挿入歌|イメージソング|サントラ|\bHi-?Res\b|\b\d{2,3}\s*kHz\b|\b24\s*bit\b|\b320\s*k(?:bps)?\b"
     r"|\bAlbum\b|\bMP3\b|\bComic\b|\bManga\b|\bRAW\s+Manga\b|\bDoujinshi\b|\bScan\b"
     r"|\bCBZ\b|\bCBR\b|\bPDF\b|\bEPUB\b|\bASMR\b|\bCG\s*集|\bCG\s*Pack\b|\bMusic\s+Video\b"
+    r"|图包|圖包|壁纸|壁紙|CG包|套图|套圖|高清图|高清圖|☞"
     r"|主題歌|主题歌|スペシャルムービー|音乐合集|原声集|漫画|畫集|画集|小说|小說|輕小說|轻小说"
     r"|无损音乐|無損音樂|同人誌|同人志|音声|音聲"
     r"|绿色版|綠色版|免安装|免安裝|硬盘版|硬盤版|破解版|镜像版|鏡像版|解压缩即玩|解壓縮即玩"
@@ -171,9 +172,11 @@ _BOXSET_MARKER_RE = re.compile(
 _STOP_WORDS = frozenset({
     "the", "of", "in", "to", "a", "an", "and", "or", "for", "on", "at", "by", "from", "with", "is", "are", "be",
     "do", "does", "did", "you", "your", "my", "our", "not", "it", "its", "this", "that", "as", "into", "over",
+    "la", "le", "les", "el", "di", "du", "del", "des", "il", "un", "une", "en",
     "no", "wa", "ga", "ni", "wo", "de", "mo", "na", "da", "desu", "shite", "kara", "made",
     "feat", "ft", "featuring", "cv",
-    "animation", "anime", "movie", "film", "films", "ova", "oad", "special", "sp", "season", "part", "cour", "tv", "series",
+    "animation", "anime", "movie", "film", "films", "ova", "oad", "special", "sp", "season", "seasons", "part", "cour", "tv", "series",
+    "pilot", "memorial",
     "vol", "volume", "episode", "episodes", "ep", "new", "final", "chapter", "arc", "edition", "complete", "extra", "session",
     "size", "full", "mini", "live", "music", "ver", "version", "edit", "short", "long", "type", "original", "collection",
     "hentai", "ecchi", "subbed", "dubbed", "hardsub", "softsub", "legenda", "legendas", "subtitle", "subtitles", "trailer", "preview",
@@ -199,6 +202,7 @@ _TECH_BRACKET_RE = re.compile(
 )
 _RELEASE_META_NOISE_RE = re.compile(
     r"(?:反和谐版?|无修正|無修正|未删减|未刪減|去圣光|去聖光|去暗牧|修正版|无删减|無刪減"
+    r"|\bSeasons?\s*\d+(?:\s*[-~+&]\s*\d+)*\b"
     r"|\bTV\s*Size\b|\bFull\s*Size\b|\bCreditless\b|\bWeb-?DL\b|\bBDRip\b|\bWebRip\b|\bDVDRip\b)",
     re.I,
 )
@@ -207,7 +211,7 @@ _TITLE_YEAR_RANGE_RE = re.compile(
 )
 _TITLE_YEAR_PAREN_RE = re.compile(r"[\(（]\s*((?:19|20)\d{2})(?:[\s,][^\)）]{0,20})?[\)）]")
 _TITLE_YEAR_ANY_RE = re.compile(r"[\[\(（【]\s*((?:19|20)\d{2})(?:[\s,][^\]\)）】]{0,20})?[\]\)）】]")
-_TITLE_YEAR_BARE_RE = re.compile(r"(?:^|[\s_\-])((?:19[6-9]\d|20[0-3]\d))(?=$|[\s_.\-,\]\)）】])")
+_TITLE_YEAR_BARE_RE = re.compile(r"(?:^|[\s_.\-])((?:19[6-9]\d|20[0-3]\d))(?=$|[\s_.\-,\]\)）】])")
 
 _MULTI_SEASON_RANGE_RE = re.compile(
     r"(?:s0?(\d{1,2})\s*[-~+]\s*s0?(\d{1,2})|season\s*(\d{1,2})\s*[-~+&]\s*(\d{1,2})|(\d{1,2})\s*[-~+]\s*(\d{1,2})\s*[季期])",
@@ -215,12 +219,18 @@ _MULTI_SEASON_RANGE_RE = re.compile(
 )
 _MULTI_SEASON_ALL_RE = re.compile(r"全\s*(\d{1,2})\s*[季期]|complete\s*series|all\s*seasons", re.I)
 
-_CJK_PREFIX_NOISE_RE = re.compile(r"^(?:剧场版|电影版|电影|动画版|动画|动漫|特别篇|新番|\d{1,2}月新番)")
+_CJK_PREFIX_NOISE_RE = re.compile(
+    r"^(?:剧场版|电影版|电影|动画短片|动画版|动画|动漫|短片|ショートアニメ|特别篇|新番|\d{1,2}月新番)+"
+)
 # NOTE: Intentionally does NOT strip bare `篇` (e.g. `方舟篇`, `蕾洁篇`) or bare `季` (e.g. `夏季`, `冬季`)
 # so arc subtitles and seasonal words are never erased!
 _CJK_SUFFIX_NOISE_RE = re.compile(
     r"(?:第[0-9一二三四五六七八九十]+[季期部话話集回]|[1-9][季期]"
-    r"|剧场版|总集篇|特别篇|番外篇|外传|全集|合集|合辑|动画版|动画|动漫|电影版|电影|完结|正片|无修|生肉|熟肉"
+    r"|剧场版|总集篇|特别篇|特别编集版?|番外篇|外传|全集|合集|合辑|完全版"
+    r"|动画短片|动画版|动画|动漫|短片|ショートアニメ|电影版|电影"
+    r"|スペシャル|オリジナルアニメ|オリジナル|ディレクターズカット版?|アニメーション"
+    r"|パイロットフィルム|パイロット版|メモリアル|样片"
+    r"|完结|正片|无修|生肉|熟肉"
     r"|简繁|简日|繁日|简体|繁体|简中|繁中|双语|中字|外挂|内嵌|内封|字幕|版|集|话|回)+$"
 )
 # Stored in folded Simplified form; callers MUST compare `fold_cjk(s)` against this set!
@@ -725,19 +735,25 @@ def _is_only_inside_leading_fansub_bracket(cand_title: str, ref_cjk: str) -> boo
     return len(rest_title_cjk) >= 2 or len(rest_title_lat) >= 1
 
 
+_SEO_TAG_RE = re.compile(
+    r"(?:[\(（\[【])\s*(?:检索|檢索|标签|標籤|TAG|Tags|关联|關聯)\s*[:：][^\)）\]】]*[\)）\]】]",
+    re.I,
+)
+
+
 def _extract_title_clauses(cand_title: str) -> list[str]:
     """Extract clean language/title clauses from a torrent release name, isolating bilingual sides
-    (`/`, `|`, bracketed title blocks) while stripping tech/lang/episode brackets."""
-    s = _RELEASE_META_NOISE_RE.sub(" ", cand_title or "")
-    # Strip leading fansub group bracket ONLY when substantive text follows
-    m_lead = re.match(r"^\s*[\[【]([^\]】]{1,32})[\]】](.+)$", s)
+    (`/`, `|`, bracketed title blocks) while stripping leading fansub groups, SEO tag spam,
+    post-episode-number episode titles, and tech/lang brackets."""
+    raw = _SEO_TAG_RE.sub(" ", cand_title or "")
+    # Strip leading fansub group bracket (`[Group]`, `【Group】`, `(Group)`) ONLY when substantive text follows
+    m_lead = re.match(r"^\s*[\[【\(]([^\]】\)]{1,36})[\]】\)](.+)$", raw)
     lead_bracket = ""
-    body = s
+    body = raw
     if m_lead:
         lead_bracket = m_lead.group(1).strip()
         rest = m_lead.group(2).strip()
         rest_non_tech = re.sub(r"[\[【\(（][^\]】\)）]*[\]】\)）]", " ", rest)
-        # Check if rest has real title text (outside pure tech/ep brackets)
         rest_brackets = re.findall(r"[\[【]([^\]】]+)[\]】]", rest)
         has_title_in_rest = (
             len(cjk_chars(rest_non_tech)) >= 2
@@ -751,6 +767,28 @@ def _extract_title_clauses(cand_title: str) -> list[str]:
         )
         if has_title_in_rest:
             body = rest
+
+    # Truncate episode-title suffixes appearing AFTER the EARLIEST explicit single-episode marker
+    # BEFORE `_RELEASE_META_NOISE_RE` strips anything (handles `[15(赤腕篇完结)][罪与罚]`, `- 05 (Enigma) [480]`,
+    # `Episode 10 FINAL - ...`, `第13話 「...」`, `S01E12 ...`)
+    ep_cut: int | None = None
+    for ep_pat in (
+        r"[\[【]\s*(?:EP?|第)?\s*(?!480\b|576\b|720\b|1080\b|2160\b)\d{1,3}(?:v\d)?(?:\s*[\(（][^\)）]{1,18}[\)）])?\s*[话話集]?\s*[\]】]",
+        r"\s-\s*(?:EP?)?\d{1,3}(?:v\d)?(?:\s|$)",
+        r"(?:\bEpisode\s*\d{1,3}\b|\bS0?\d{1,2}E\d{1,3}\b|第\s*\d{1,3}\s*[话話集])",
+        r"\s+\d{2,3}\s+(?=[\u3040-\u9fff「『])",
+    ):
+        m_ep = re.search(ep_pat, body, re.I)
+        if m_ep:
+            prefix = body[: m_ep.start()].strip()
+            if len(cjk_chars(prefix)) >= 2 or len(latin_tokens(prefix)) >= 1:
+                if ep_cut is None or m_ep.start() < ep_cut:
+                    ep_cut = m_ep.start()
+    if ep_cut is not None:
+        body = body[:ep_cut].strip()
+
+    body = _RELEASE_META_NOISE_RE.sub(" ", body)
+    s = _RELEASE_META_NOISE_RE.sub(" ", raw)
 
     clauses: list[str] = []
     # Collect non-tech bracketed title blocks (e.g. `[魔术快斗TMS版]`, `[夏日重现 / Summer Time Rendering]`)
@@ -888,9 +926,20 @@ def _has_unmatched_attached_title_number(
     anchor_pat: str,
     ref_nums: set[str],
 ) -> bool:
-    """Detect distinguishing reboot/sequel numbers glued to or right after the matched title
-    (e.g. `魔术快斗1412合集`, `Magic Kaito 1412 - 15`, `森田同学很沉默2`) absent from all target references."""
+    """Detect distinguishing reboot/sequel/title numbers glued directly before or after the matched
+    title (e.g. `魔术快斗1412合集`, `Magic Kaito 1412 - 15`, `91 Days`) absent from all target refs."""
     for m in re.finditer(anchor_pat, clause_fold):
+        # Preceding attached title number (e.g. `91 Days` != `DAYS`, ignoring years 1960..2035)
+        head_part = clause_fold[: m.start()]
+        mp = re.search(r"(?:^|[\s\[\(【_\-/|.,])([1-9]\d{0,3})[\s_]*$", head_part)
+        if mp:
+            pnum = mp.group(1)
+            pval = int(pnum)
+            if not (1960 <= pval <= 2035) and pnum not in ref_nums:
+                # Avoid rejecting `01` / `1-12` episode prefixes; reject substantive leading title numbers (>= 2 digits or >= 10)
+                if pval >= 10 or (len(pnum) == 1 and not re.search(r"(?:ep|vol|part|season|s)\s*$", head_part[: mp.start()], re.I)):
+                    return True
+
         tail = clause_fold[m.end() :]
         mn = re.match(r"^[\s_]*([1-9]\d{0,3})(?=$|[\s\[\(【_\-!/|.,\u3040-\u9fff])", tail)
         if not mn:
@@ -929,6 +978,13 @@ def _is_secondary_in_multi_franchise_bundle(cand_title: str, matched_clause_idx:
     return False
 
 
+_MIXED_LATIN_GENERIC_STOP = frozenset({
+    "the", "animation", "ova", "oad", "movie", "film", "tv", "special", "edition",
+    "version", "ver", "part", "vol", "complete", "series", "remaster", "remastered",
+    "hd", "bd", "dvd", "web", "new", "final",
+})
+
+
 def compute_title_relevance(
     cand_title: str,
     ref_titles: list[str] | tuple[str, ...],
@@ -943,12 +999,13 @@ def compute_title_relevance(
         return 0.0
 
     plat = (platform or "").strip().lower()
-    cleaned_cand = _RELEASE_META_NOISE_RE.sub(" ", cand_title)
-    ct_fold = fold_cjk(cleaned_cand)
-    ct_cjk = cjk_chars(cleaned_cand)
-    ct_lat = set(latin_tokens(cleaned_cand))
-    ref_nums = _extract_ref_title_numbers(ref_titles)
+    cleaned_cand = _RELEASE_META_NOISE_RE.sub(" ", _SEO_TAG_RE.sub(" ", cand_title))
     clauses = _extract_title_clauses(cand_title)
+    clause_joined = " | ".join(clauses)
+    ct_fold = fold_cjk(clause_joined)
+    ct_cjk = cjk_chars(clause_joined)
+    ct_lat = set(latin_tokens(clause_joined))
+    ref_nums = _extract_ref_title_numbers(ref_titles)
     clause_infos = [
         (
             fold_cjk(cl),
@@ -966,81 +1023,132 @@ def compute_title_relevance(
         ref_fold = fold_cjk(ref).strip()
         ref_cjk = cjk_chars(ref)
         ref_cjk_core = _CJK_SUFFIX_NOISE_RE.sub("", _CJK_PREFIX_NOISE_RE.sub("", ref_cjk))
-        ref_lat = latin_tokens(ref)
+        ref_lat = list(dict.fromkeys(latin_tokens(ref)))
         _ref_head, ref_tail = _split_head_and_distinguishing_tail(ref)
 
         # 1. CJK matching with strict clause-level, word-boundary, & distinguishing-number guards
-        if len(ref_cjk) >= 2 and ct_cjk:
+        # Match against `ref_cjk_core` (after stripping pure format affixes like `剧场版`/`スペシャル`/
+        # `ディレクターズカット`/`动画短片`) so `ICE〈劇場版〉` NEVER matches arbitrary `剧场版` releases!
+        ref_cjk_m = ref_cjk_core
+        if len(ref_cjk_m) >= 2 and ct_cjk:
+            # If ref has a distinguishing trailing Latin subtitle AFTER CJK (e.g. `光之美少女 Max Heart`,
+            # `生化危机 Fragments`, `高达创战者TRY`), require that trailing Latin subtitle in candidate!
+            trailing_lat_missing = False
+            m_tr_lat = re.search(r"[\u3040-\u9fff][\s\-:：]*([A-Za-z][A-Za-z0-9\s'\-&]*)$", ref_fold)
+            if m_tr_lat:
+                tr_toks = [t for t in latin_tokens(m_tr_lat.group(1)) if t not in _MIXED_LATIN_GENERIC_STOP]
+                if tr_toks:
+                    tr_hits = sum(
+                        1 for t in tr_toks
+                        if (t in ct_lat or (len(t) >= 3 and re.search(rf"(?<![a-z]){re.escape(t)}(?![a-z])", ct_fold)))
+                    )
+                    need_tr = len(tr_toks) if len(tr_toks) <= 2 else max(2, (len(tr_toks) + 1) // 2)
+                    if tr_hits < need_tr:
+                        trailing_lat_missing = True
+
             # If ref explicitly qualifies a sequel installment (`OVA2`, `OAD2`, `S2`), require that numeral
             # in candidate rather than letting bare CJK bypass boxset verification!
             m_ref_inst = re.search(r"(?:ova|oad|season|part)\s*([2-9])\b", ref_fold)
             if m_ref_inst and not re.search(rf"(?<!\d){m_ref_inst.group(1)}(?!\d)", ct_fold):
                 best = max(best, 0.38)
-            elif ref_cjk in ct_cjk:
-                if len(ref_cjk) <= 2:
-                    if _is_only_inside_leading_fansub_bracket(cleaned_cand, ref_cjk):
+            elif trailing_lat_missing:
+                best = max(best, 0.38)
+            elif ref_cjk_m in ct_cjk:
+                if len(ref_cjk_m) <= 2:
+                    if _is_only_inside_leading_fansub_bracket(cleaned_cand, ref_cjk_m):
                         best = max(best, 0.20)
                         continue
                     m_frac = re.search(r"(\d+/\d+)", ref_fold)
-                    if m_frac and m_frac.group(1) in ct_fold and f"{ref_cjk}{m_frac.group(1)}" in re.sub(r"\s+", "", ct_fold):
+                    if m_frac and m_frac.group(1) in ct_fold and f"{ref_cjk_m}{m_frac.group(1)}" in re.sub(r"\s+", "", ct_fold):
                         best = max(best, 0.96)
                         continue
                     exact_clause = False
                     for c_i, (cf, cl_cjk, _runs, _clat) in enumerate(clause_infos):
-                        if not cl_cjk or ref_cjk not in cl_cjk:
+                        if not cl_cjk or ref_cjk_m not in cl_cjk:
                             continue
                         if _is_secondary_in_multi_franchise_bundle(cand_title, c_i, clauses):
                             continue
                         stripped = _CJK_SUFFIX_NOISE_RE.sub("", _CJK_PREFIX_NOISE_RE.sub("", cl_cjk))
-                        if stripped == ref_cjk:
-                            if _has_unmatched_attached_title_number(cf, re.escape(ref_cjk), ref_nums):
+                        if stripped == ref_cjk_m:
+                            if _has_unmatched_attached_title_number(cf, re.escape(ref_cjk_m), ref_nums):
                                 continue
                             exact_clause = True
                             break
                     best = max(best, 0.86 if exact_clause else 0.22)
                     continue
 
-                # len(ref_cjk) >= 3: evaluate per clause with strict left-boundary, extra-CJK, & title-number guards
+                # len(ref_cjk_m) >= 3: evaluate per clause with strict left-boundary, extra-CJK, & title-number guards
                 cjk_score = 0.0
-                for c_i, (cf, cl_cjk, cl_runs, _clat) in enumerate(clause_infos):
-                    if ref_cjk not in cl_cjk:
+                for c_i, (cf, cl_cjk, cl_runs, cl_lat) in enumerate(clause_infos):
+                    if ref_cjk_m not in cl_cjk:
                         continue
                     if _is_secondary_in_multi_franchise_bundle(cand_title, c_i, clauses):
                         continue
-                    if _has_unmatched_attached_title_number(cf, re.escape(ref_cjk), ref_nums):
+                    if _has_unmatched_attached_title_number(cf, re.escape(ref_cjk_m), ref_nums):
                         cjk_score = max(cjk_score, 0.25)
                         continue
+                    # Reject CJK subtitle buried after a long unrelated Latin show title in the same clause
+                    # (e.g. `Garugaku II Lucky Stars Line Footage - ichigo～一期一会～`)
+                    if not ref_lat and len(cl_lat) >= 4:
+                        pos_in_cf = cf.find(ref_cjk_m)
+                        if pos_in_cf > 0 and len(latin_tokens(cf[:pos_in_cf])) >= 4:
+                            cjk_score = max(cjk_score, 0.22)
+                            continue
                     stripped_cl = _CJK_SUFFIX_NOISE_RE.sub("", _CJK_PREFIX_NOISE_RE.sub("", cl_cjk))
                     mid_word_hit = False
-                    for run in cl_runs:
-                        pos = run.find(ref_cjk)
-                        if pos > 0:
-                            prefix_before = run[:pos]
-                            if not _CJK_PREFIX_NOISE_RE.fullmatch(prefix_before) and prefix_before not in ("新", "真", "超", "续"):
-                                mid_word_hit = True
-                    if mid_word_hit and len(ref_cjk) <= 4:
+                    pos_cl = stripped_cl.find(ref_cjk_m)
+                    if pos_cl >= 2:
+                        pre_cl = stripped_cl[:pos_cl]
+                        if not _CJK_PREFIX_NOISE_RE.fullmatch(pre_cl):
+                            mid_word_hit = True
+                    if not mid_word_hit:
+                        for run in cl_runs:
+                            pos = run.find(ref_cjk_m)
+                            if pos > 0:
+                                prefix_before = run[:pos]
+                                if not _CJK_PREFIX_NOISE_RE.fullmatch(prefix_before) and prefix_before not in ("新", "真", "超", "续"):
+                                    if len(ref_cjk_m) <= 4 or len(prefix_before) >= 2:
+                                        mid_word_hit = True
+                    if mid_word_hit:
                         cjk_score = max(cjk_score, 0.22)
                         continue
-                    extra_cjk = max(0, len(stripped_cl) - len(ref_cjk))
+                    extra_cjk = max(0, len(stripped_cl) - len(ref_cjk_m))
                     if extra_cjk <= 1:
                         cjk_score = max(cjk_score, 1.0)
                     elif extra_cjk <= 3:
                         cjk_score = max(cjk_score, 0.88)
-                    elif len(ref_cjk) >= 5:
+                    elif len(ref_cjk_m) >= 5:
                         cjk_score = max(cjk_score, 0.76)
                     else:
-                        if stripped_cl.startswith(ref_cjk) and re.search(rf"{re.escape(ref_cjk)}\s*[~～〜:：\-]", cf):
+                        if stripped_cl.startswith(ref_cjk_m) and re.search(rf"{re.escape(ref_cjk_m)}\s*[:：\-]", cf):
                             cjk_score = max(cjk_score, 0.78)
                         else:
                             cjk_score = max(cjk_score, 0.34)
                 if cjk_score == 0.0:
-                    cjk_score = 0.65 if len(ref_cjk) >= 5 else 0.30
+                    cjk_score = 0.65 if len(ref_cjk_m) >= 5 else 0.30
                 best = max(best, cjk_score)
                 continue
 
-            if len(ref_cjk) >= 4:
-                bigrams = [ref_cjk[i : i + 2] for i in range(len(ref_cjk) - 1)]
-                hits = sum(1 for bg in bigrams if bg in ct_cjk)
+            if len(ref_cjk_m) >= 4 and len(set(ref_cjk_m)) >= 3:
+                # Reject repeated-half katakana/CJK titles (e.g. `パレードパレード`) from fuzzy-matching one half
+                half_n = len(ref_cjk_m) // 2
+                is_doubled = (len(ref_cjk_m) % 2 == 0) and (ref_cjk_m[:half_n] == ref_cjk_m[half_n:])
+                bigrams = list(dict.fromkeys(ref_cjk_m[i : i + 2] for i in range(len(ref_cjk_m) - 1)))
+                # Evaluate bigram coverage per clause so unrelated prefix titles (`魔力女管家特别篇 我回来了`) cannot match!
+                best_bg_hits = 0
+                for c_i, (_cf, cl_cjk, _cruns, _clat) in enumerate(clause_infos):
+                    if not cl_cjk or _is_secondary_in_multi_franchise_bundle(cand_title, c_i, clauses):
+                        continue
+                    stripped_cl = _CJK_SUFFIX_NOISE_RE.sub("", _CJK_PREFIX_NOISE_RE.sub("", cl_cjk))
+                    cl_hits = [bg for bg in bigrams if bg in stripped_cl]
+                    if not cl_hits:
+                        continue
+                    first_pos = min(stripped_cl.find(bg) for bg in cl_hits)
+                    if first_pos >= 4:
+                        continue
+                    if len(cl_hits) > best_bg_hits:
+                        best_bg_hits = len(cl_hits)
+                hits = best_bg_hits
                 ratio = hits / max(1, len(bigrams))
                 tail_ok = True if not ref_tail else _tail_matches_candidate(ref_tail, ct_cjk, ct_lat, ct_fold, head=_ref_head)
                 exact_head_only = False
@@ -1059,13 +1167,15 @@ def compute_title_relevance(
                                 if len(cl_lat) == 0 or (re.search(rf"\s-\s*{re.escape(head_cjk)}", cf) and len(latin_tokens(after_head)) == 0):
                                     exact_head_only = True
                                     break
-                if not tail_ok and not exact_head_only:
+                if is_doubled:
+                    best = max(best, 0.30)
+                elif not tail_ok and not exact_head_only:
                     best = max(best, 0.38)
                 elif exact_head_only:
                     best = max(best, 0.82)
-                elif ratio >= 0.55 and hits >= 3:
+                elif len(bigrams) >= 3 and ratio >= 0.65 and hits >= 3:
                     best = max(best, min(0.95, ratio))
-                elif len(ref_cjk) == 4 and ratio >= 0.66 and hits >= 2:
+                elif len(ref_cjk_m) == 4 and len(bigrams) >= 3 and ratio >= 0.75 and hits >= 3:
                     best = max(best, 0.72)
 
         # 2. Latin / Romaji / English token matching with strict clause-level & distinguishing-number guards
@@ -1075,34 +1185,44 @@ def compute_title_relevance(
             cand_has_ep_or_pack = bool(_PACK_RE.search(cand_title) or _EP_RE.search(re.sub(r"^\s*[\[【][^\]】]{1,32}[\]】]", "", cand_title)))
             if len(ref_lat) == 1:
                 w = ref_lat[0]
+                ref_singles = set(re.findall(r"(?<![a-z0-9'])([a-z])(?![a-z0-9'])", re.sub(r"'s\b", "", ref_fold)))
                 if len(w) >= 4 and w in ct_lat:
-                    for c_i, (cf, _ccjk, _cruns, cl_lat) in enumerate(clause_infos):
+                    for c_i, (cf, cl_cjk, _cruns, cl_lat) in enumerate(clause_infos):
                         if w not in cl_lat or _is_secondary_in_multi_franchise_bundle(cand_title, c_i, clauses):
                             continue
                         if _has_unmatched_attached_title_number(cf, rf"\b{re.escape(w)}", ref_nums):
                             lat_score = max(lat_score, 0.25)
                             continue
                         extra_words = len([t for t in set(cl_lat) if t != w])
-                        if extra_words <= 1:
-                            lat_score = max(lat_score, 0.94)
-                        elif extra_words == 2:
-                            lat_score = max(lat_score, 0.68)
+                        cf_noposs = re.sub(r"'s\b", "", cf)
+                        all_cl_singles = set(re.findall(r"(?<![a-z0-9'])([a-z])(?![a-z0-9'])", cf_noposs))
+                        missing_ref_singles = {ch for ch in ref_singles if ch not in ("a", "i") and ch not in all_cl_singles}
+                        cl_singles = {ch for ch in all_cl_singles if ch not in ("a",) and ch not in ref_singles}
+                        unrelated_cjk_glued = len(cl_cjk) >= 2 and (not ref_cjk or ref_cjk not in cl_cjk)
+                        if extra_words == 0 and not cl_singles and not missing_ref_singles and not unrelated_cjk_glued:
+                            if len(ref_cjk) == 1 and len(cl_cjk) >= 3 and ref_cjk not in cl_cjk:
+                                lat_score = max(lat_score, 0.30)
+                            else:
+                                lat_score = max(lat_score, 0.94)
                         else:
                             lat_score = max(lat_score, 0.30)
                 elif len(w) == 3 and w in ct_lat and re.fullmatch(r"[a-z0-9\s!?.:]+", ref_fold):
-                    for c_i, (cf, _ccjk, _cruns, cl_lat) in enumerate(clause_infos):
-                        if w in cl_lat and not _is_secondary_in_multi_franchise_bundle(cand_title, c_i, clauses) and len([t for t in set(cl_lat) if t != w]) <= 1:
-                            if not _has_unmatched_attached_title_number(cf, rf"\b{re.escape(w)}", ref_nums):
-                                lat_score = max(lat_score, 0.72)
+                    for c_i, (cf, cl_cjk, _cruns, cl_lat) in enumerate(clause_infos):
+                        if w in cl_lat and not _is_secondary_in_multi_franchise_bundle(cand_title, c_i, clauses):
+                            cf_noposs = re.sub(r"'s\b", "", cf)
+                            all_cl_singles = set(re.findall(r"(?<![a-z0-9'])([a-z])(?![a-z0-9'])", cf_noposs))
+                            missing_ref_singles = {ch for ch in ref_singles if ch not in ("a", "i") and ch not in all_cl_singles}
+                            cl_singles = {ch for ch in all_cl_singles if ch not in ("a",) and ch not in ref_singles}
+                            unrelated_cjk_glued = len(cl_cjk) >= 2 and (not ref_cjk or ref_cjk not in cl_cjk)
+                            if len([t for t in set(cl_lat) if t != w]) == 0 and not cl_singles and not missing_ref_singles and not unrelated_cjk_glued:
+                                if not _has_unmatched_attached_title_number(cf, rf"\b{re.escape(w)}", ref_nums):
+                                    lat_score = max(lat_score, 0.72)
             elif len(ref_lat) == 2:
                 w0, w1 = re.escape(ref_lat[0]), re.escape(ref_lat[1])
                 near_pat = re.compile(
                     rf"\b{w0}\b(?:[\s\-:_'.]+(?:the|of|no|wa|ga|ni|to|a|in|on|and)?[\s\-:_'.]+|[\s\-:_'.]+)\b{w1}(?![a-z])"
                 )
-                start_sub_pat = re.compile(
-                    rf"^(?:(?:the|a|an)\s+)?{w0}(?:[\s\-:_'.]+(?:the|of|no|wa|ga|ni|to|a|in|on|and)?[\s\-:_'.]+|[\s\-:_'.]+){w1}\s*[:：\-~～〜]"
-                )
-                for c_i, (cf, _ccjk, _cruns, cl_lat) in enumerate(clause_infos):
+                for c_i, (cf, cl_cjk, _cruns, cl_lat) in enumerate(clause_infos):
                     if not (ref_lat[0] in cl_lat and ref_lat[1] in cl_lat):
                         continue
                     if _is_secondary_in_multi_franchise_bundle(cand_title, c_i, clauses):
@@ -1113,29 +1233,39 @@ def compute_title_relevance(
                         lat_score = max(lat_score, 0.25)
                         continue
                     extra_words = len([t for t in set(cl_lat) if t not in ref_lat])
-                    if extra_words <= 1:
+                    unrelated_cjk_glued = len(cl_cjk) >= 2 and (not ref_cjk or ref_cjk not in cl_cjk)
+                    if extra_words == 0 and not unrelated_cjk_glued:
                         lat_score = max(lat_score, 0.96)
-                    elif extra_words == 2:
+                    elif extra_words == 1 and not unrelated_cjk_glued and re.search(rf"\b{w0}\b.*\b{w1}\s*[:：]", cf):
                         lat_score = max(lat_score, 0.78)
-                    elif start_sub_pat.search(cf.strip()) and (cand_has_ep_or_pack or extra_words <= 2):
-                        lat_score = max(lat_score, 0.66)
                     else:
                         lat_score = max(lat_score, 0.28)
             else:
                 hits = sum(1 for t in ref_lat if t in ct_lat)
+                missing_toks = [t for t in ref_lat if t not in ct_lat]
                 ratio = hits / len(ref_lat)
-                min_hits = 3 if len(ref_lat) >= 5 else 2
+                if len(ref_lat) == 3:
+                    cov_ok = (hits == 3) or (hits == 2 and missing_toks[0] in _MIXED_LATIN_GENERIC_STOP)
+                elif len(ref_lat) == 4:
+                    cov_ok = hits >= 3
+                else:
+                    cov_ok = hits >= 3 and ratio >= 0.60
                 # For multi-word Latin titles with a distinguishing subtitle (`tail`), verify distinctive tail coverage
-                # (excluding tokens already present in `head`, e.g. `card` in `Cardcaptor`)!
+                # AND for colon titles (`Artist/Franchise: Subtitle`), verify the head before `:` also matches!
                 tail_ok = True
                 if ref_tail:
                     tail_ok = _tail_matches_candidate(ref_tail, ct_cjk, ct_lat, ct_fold, head=_ref_head)
+                head_ok = True
+                if _ref_head and re.search(r"[:：]", ref):
+                    h_toks = [t for t in latin_tokens(_ref_head) if t not in _MIXED_LATIN_GENERIC_STOP]
+                    if h_toks and not any(t in ct_lat for t in h_toks):
+                        head_ok = False
                 edition_missing = (
                     "international" in ref_lat and "international" not in ct_lat and "国际" not in ct_cjk
                 )
-                if not tail_ok or edition_missing:
+                if not tail_ok or not head_ok or edition_missing:
                     lat_score = max(lat_score, 0.38)
-                elif hits >= min_hits and ratio >= 0.50:
+                elif cov_ok:
                     last_tok = re.escape(ref_lat[-1])
                     if any(
                         ref_lat[-1] in cl_lat and _has_unmatched_attached_title_number(cf, rf"\b{last_tok}", ref_nums)
@@ -1144,19 +1274,25 @@ def compute_title_relevance(
                         lat_score = max(lat_score, 0.25)
                     else:
                         lat_score = max(lat_score, min(0.96, ratio))
-                elif len(ref_lat) <= 4 and hits >= 1 and any(len(t) >= 7 and t in ct_lat for t in ref_lat) and ratio >= 0.34:
-                    lat_score = max(lat_score, 0.62)
 
             if mixed_cjk_missing and lat_score > 0.38:
                 lat_score = 0.38
             best = max(best, lat_score)
 
-        # 3. Hyphenated / dotted short Latin titles (e.g. `K-ON!`, `D.C.`, `A-Channel`)
+        # 3. Hyphenated / dotted short Latin titles (e.g. `K-ON!`, `D.C.`, `A-Channel`, `YU-NO`)
+        # Require clause-level specificity so short hyphenated titles never match inside unrelated long titles!
         m_hyph = re.search(r"\b([a-z0-9]{1,3}[-.][a-z0-9]{1,8})\b", ref_fold)
-        if m_hyph:
+        if m_hyph and len(ref_lat) <= 2 and len(ref_cjk) <= 3:
             pat = re.escape(m_hyph.group(1)).replace(r"\-", r"[\s\-_.]?").replace(r"\.", r"[\s\-_.]?")
-            if re.search(rf"(?<![a-z0-9]){pat}(?![a-z0-9])", ct_fold):
-                best = max(best, 0.86)
+            for c_i, (cf, cl_cjk, _cruns, cl_lat) in enumerate(clause_infos):
+                if _is_secondary_in_multi_franchise_bundle(cand_title, c_i, clauses):
+                    continue
+                if re.search(rf"(?<![a-z0-9]){pat}(?![a-z0-9])", cf):
+                    extra_h_lat = len([t for t in set(cl_lat) if t not in ref_lat])
+                    unrelated_h_cjk = len(cl_cjk) >= 3 and (not ref_cjk or ref_cjk not in cl_cjk)
+                    if extra_h_lat <= 1 and not unrelated_h_cjk:
+                        best = max(best, 0.86)
+                        break
 
     return round(best, 3)
 
@@ -1194,8 +1330,9 @@ def build_strict_ref_titles(
             continue
         _add(al_s)
         # Extract clean multi-word Latin title from space/separator-delimited bilingual aliases
-        # (e.g. `めじょく Sextra Credit` -> `Sextra Credit`), NEVER glued single words (`忘却Battery` -> `Battery`)!
-        if re.search(r"[\u3040-\u9fff]", al_s):
+        # (e.g. `めじょく Sextra Credit` -> `Sextra Credit`), NEVER glued single words (`忘却Battery` -> `Battery`)
+        # and NEVER quoted parent titles (`劇場版『BLOOD-C The Last Dark』「のねのね劇場」`)!
+        if re.search(r"[\u3040-\u9fff]", al_s) and not re.search(r"[『「]", al_s):
             for seg in re.findall(r"(?:^|[\s/|:：])([A-Za-z][A-Za-z0-9\s'.,;\-&]{3,48})", al_s):
                 seg_c = clean_ws(seg)
                 if (
@@ -1216,9 +1353,9 @@ def build_strict_ref_titles(
         core = strip_core_stem(raw)
         if not core or core == clean_query_title(raw):
             continue
-        # NEVER strip colon (`:` / `：`) or dash (`-`) subtitles on ANY platform UNLESS it's an English
+        # NEVER strip colon (`:` / `：`) or spaced dash (` - `) subtitles on ANY platform UNLESS it's an English
         # rendering of a light-novel `～` tagline (e.g. `地狱模式～...` + `HELL MODE: The Hardcore Gamer...`)!
-        if re.search(r"[:：]", raw):
+        if re.search(r"[:：]|\s[-－—–―]\s", raw):
             if not (has_ln_wavedash and plat in ("tv", "web", "") and not cjk_chars(raw)):
                 continue
         if plat in ("剧场版", "movie"):
@@ -1227,6 +1364,9 @@ def build_strict_ref_titles(
         if plat in ("ova", "oad"):
             if len(cjk_chars(core)) < 3 and len(latin_tokens(core)) < 2:
                 continue
+        # Never strip parenthetical qualifier down to a single bare Latin word (e.g. `Birthday (Bad Kid Stuff)` -> `Birthday`)
+        if "(" in raw and not cjk_chars(core) and len(latin_tokens(core)) <= 1:
+            continue
         # Only allow core if it has enough specificity (>= 3 CJK chars or >= 2 Latin tokens or >= 6-char single Latin word)
         if len(cjk_chars(core)) >= 3 or len(latin_tokens(core)) >= 2 or (len(latin_tokens(core)) == 1 and len(latin_tokens(core)[0]) >= 6):
             if re.search(r"-\s*[\u30a0-\u30ff]{2,}\s*-", raw):
@@ -1851,6 +1991,16 @@ def check_candidate_universal_gates(
         issues.append(("temporal_violation", temp_reason))
         if first_only:
             return issues
+
+    if (platform or "").strip() == "其他" and anime_year is None and not anime_date:
+        if re.search(
+            r"(?:(?<![A-Za-z])(?:BDRip|BD|Blu-?Ray|DVDRip|DVD\d?|Movie|Season\s*\d+|S0?\d(?:E\d+)?|WEB-?DL)(?![A-Za-z])|剧场版|劇場版|0?1\s*[-~～]\s*(?:1[0-9]|[2-9]\d))",
+            cand_title,
+            re.I,
+        ):
+            issues.append(("format_violation", "undated_other_matched_commercial_release"))
+            if first_only:
+                return issues
 
     s_ok, f_ok, sf_reason = check_season_and_format(
         cand_title=cand_title,

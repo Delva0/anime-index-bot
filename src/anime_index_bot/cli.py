@@ -16,6 +16,7 @@ from .catalog import (
     build_sibling_tv_cutoff_map,
     export_catalog,
     find_default_catalog,
+    is_item_nsfw,
     is_unaired,
     load_catalog,
     parse_iso_date,
@@ -72,6 +73,9 @@ def _select_sync_targets(
 
     if args.aired_only:
         items = [it for it in items if not is_unaired(it, today=today)]
+
+    if getattr(args, "nsfw_only", False):
+        items = [it for it in items if is_item_nsfw(it)]
 
     if args.sample_stratified is not None:
         items = sample_stratified(items, int(args.sample_stratified), seed=int(args.seed), today=today)
@@ -151,6 +155,8 @@ async def _run_sync_async(args: argparse.Namespace) -> int:
             pending_writes.clear()
         upsert_manifest_records(out_shards_dir, batch)
 
+    only_trackers = {t.strip().lower() for t in (args.tracker or []) if t.strip()} or None
+
     async def _worker(it: CatalogItem) -> None:
         nonlocal done_cnt, total_cands, total_probes, budget_skipped
         async with sem:
@@ -168,6 +174,7 @@ async def _run_sync_async(args: argparse.Namespace) -> int:
                 boxset_probe=int(args.boxset_probe),
                 sibling_tv_after=sibling_tv_map.get(it.id, ""),
                 rate_limiter=rate_limiter,
+                only_trackers=only_trackers,
             )
             st = str(rec.get("status") or "missing")
             counts[st] = counts.get(st, 0) + 1
@@ -343,6 +350,8 @@ def build_parser() -> argparse.ArgumentParser:
     ps.add_argument("--seed", type=int, default=42, help="Random seed for --sample-stratified (default: 42)")
     ps.add_argument("--shard", default=None, help="1-indexed CI matrix shard slice K/M (e.g. 1/20)")
     ps.add_argument("--aired-only", action="store_true", help="Exclude unaired future items before sampling/syncing")
+    ps.add_argument("--nsfw-only", action="store_true", help="Restrict sync targets to NSFW catalog items only")
+    ps.add_argument("--tracker", action="append", default=None, help="Restrict search to specific tracker(s): mikan, dmhy, nyaa, sukebei, acgnx (repeatable)")
     ps.add_argument("--force", action="store_true", help="Re-sync existing items (monotonically unioning new hashes)")
     ps.add_argument("--replace", action="store_true", help="With --force, discard previous candidates instead of monotonic union")
     ps.add_argument("--refresh-missing", action="store_true", help="Also re-check existing `missing` items")

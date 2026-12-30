@@ -1,5 +1,28 @@
 {
   "pins": {},
   "blacklist_hashes": [],
-  "blacklist_by_item": {}
+  "blacklist_by_item": {
+    "bgm:849": [
+      "5dfde7a53b68eac2637401c25a0a78766ee6c82b"
+    ],
+    "bgm:108757": [
+      "5dfde7a53b68eac2637401c25a0a78766ee6c82b"
+    ],
+    "bgm:259054": [
+      "84990941aa3e60ec4f61bc834fe0c6fd148b612c"
+    ],
+    "bgm:388170": [
+      "df41b28f8d3170a61f8c1ebceae7269df3528d66"
+    ],
+    "bgm:7159": [
+      "df41b28f8d3170a61f8c1ebceae7269df3528d66"
+    ],
+    "bgm:333598": [
+      "c7c42a4850c8026b2b03e3e38a56350d18c9c22e"
+    ],
+    "bgm:190436": [
+      "39c59cfcb809672d603f878eead79b8cc39da382",
+      "582e9c1e41930ed020de0ac0a2f12e50dd5ad015"
+    ]
+  }
 }

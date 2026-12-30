@@ -220,6 +220,7 @@ async def build_and_verify_item(
     boxset_probe: int = 2,
     sibling_tv_after: str = "",
     rate_limiter: TrackerRateLimiter | None = None,
+    only_trackers: set[str] | None = None,
 ) -> dict[str, Any]:
     """Low-cost full-pool (`全表`) sync for one `CatalogItem`:
       - ZERO `.torrent` downloads for all direct-match candidates!
@@ -264,6 +265,7 @@ async def build_and_verify_item(
         limit=max(60, max_candidates * 2),
         sibling_tv_after=sibling_tv_after,
         rate_limiter=rate_limiter,
+        only_trackers=only_trackers,
     )
     raw_candidates = list(search_res.get("candidates") or [])
     reject_summary: dict[str, int] = dict(search_res.get("reject_counts") or {})
@@ -351,15 +353,6 @@ async def build_and_verify_item(
         aliases=item.aliases,
         platform=item.platform,
     )
-    ar = str((base_rec.get("queries") or {}).get("auto_romaji") or "").strip().lower()
-    if (
-        ar
-        and not any(len(latin_tokens(r)) >= 1 for r in strict_refs)
-        and re.fullmatch(r"[a-z\s'\-]+", ar)
-        and (len(latin_tokens(ar)) >= 2 or (len(latin_tokens(ar)) == 1 and len(latin_tokens(ar)[0]) >= 7))
-    ):
-        if ar not in [x.lower() for x in strict_refs]:
-            strict_refs.append(ar)
     franchise_heads, _ = extract_franchise_and_subtitles(
         title=item.title, orig=item.orig, aliases=item.aliases
     )
@@ -438,11 +431,66 @@ class VerificationReport:
         }
 
 
-def _titles_seem_related(rec_a: dict[str, Any], rec_b: dict[str, Any], torrent_title: str) -> bool:
-    if _BOXSET_RE.search(torrent_title or ""):
+def _titles_seem_related(
+    rec_a: dict[str, Any],
+    rec_b: dict[str, Any],
+    torrent_title: str,
+    *,
+    other_torrent_title: str = "",
+    catalog_by_id: dict[str, CatalogItem] | None = None,
+) -> bool:
+    combo_t = f"{torrent_title or ''} {other_torrent_title or ''}"
+    if _BOXSET_RE.search(combo_t):
         return True
-    cjk_a = cjk_chars(f"{rec_a.get('title', '')} {rec_a.get('orig', '')}")
-    cjk_b = cjk_chars(f"{rec_b.get('title', '')} {rec_b.get('orig', '')}")
+    # Explicit double-feature / crossover / anthology packs joining multiple works (`&`, `+`, `×`, `vs`, `Pack`)
+    if re.search(
+        r"(?:\s(?:&|&amp;|\+)\s|×|[\s.]vs\.?[\s.]|\brumic\s+world\b|\banthology\b|\bdouble\s+feature\b|\b2\s*in\s*1\b"
+        r"|\b\d+\s+short\s+films?\b|\b(?:movies?|promo)\s+pack\b|\banime\s*\(\d{4}\s*[-~]\s*\d{4}\)|\b\d+\s*[话話集]\s*\+\s*\d+\s*[话話集])",
+        combo_t,
+        re.I,
+    ):
+        return True
+    # Same exact torrent listing explicitly combining >=2 distinct works (comma movie list, dual brackets, or dual CJK+Latin pair)
+    same_listing = bool(torrent_title and (not other_torrent_title or torrent_title == other_torrent_title))
+    if same_listing:
+        if len(re.findall(r",[\s_]+[A-Za-z]", torrent_title)) >= 2:
+            return True
+        # Dual-work slash pack where BOTH sides contain distinct CJK + Latin names (e.g. `REDLINE 红线 / TAILENDERS 吊车尾`)
+        slash_parts = [p.strip() for p in re.split(r"\s*/\s*", torrent_title) if p.strip()]
+        if len(slash_parts) == 2 and all(len(cjk_chars(p)) >= 2 and len(latin_tokens(p)) >= 1 for p in slash_parts):
+            c0, c1 = cjk_chars(slash_parts[0]), cjk_chars(slash_parts[1])
+            if not (set(c0) & set(c1)):
+                return True
+        # Dual-work bracketed spinoff BD (e.g. `[DBD-Raws][little busters][库特wafter]`)
+        title_brs = [
+            b.strip() for b in re.findall(r"[\[【]([^\]】]{3,40})[\]】]", torrent_title)
+            if not re.search(r"raws|rip|1080|720|hevc|flac|mkv|mp4|10bit|aac|sub|chs|cht|fin|sp", b, re.I)
+        ]
+        if len(title_brs) >= 2:
+            # Verify two separate title brackets correspond to rec_a and rec_b respectively
+            a_hit = any(
+                (cjk_chars(rec_a.get("title", ""))[:3] in cjk_chars(b) if len(cjk_chars(rec_a.get("title", ""))) >= 3 else False)
+                or bool(set(latin_tokens(rec_a.get("title", ""))) & set(latin_tokens(b)))
+                for b in title_brs
+            )
+            b_hit = any(
+                (cjk_chars(rec_b.get("title", ""))[:3] in cjk_chars(b) if len(cjk_chars(rec_b.get("title", ""))) >= 3 else False)
+                or bool(set(latin_tokens(rec_b.get("title", ""))) & set(latin_tokens(b)))
+                for b in title_brs
+            )
+            if a_hit and b_hit:
+                return True
+
+    def _all_text(rec: dict[str, Any]) -> str:
+        iid = str(rec.get("id") or "")
+        cat = catalog_by_id.get(iid) if catalog_by_id else None
+        aliases = " ".join(cat.aliases) if cat is not None else ""
+        return f"{rec.get('title', '')} {rec.get('orig', '')} {aliases}"
+
+    txt_a = _all_text(rec_a)
+    txt_b = _all_text(rec_b)
+    cjk_a = cjk_chars(txt_a)
+    cjk_b = cjk_chars(txt_b)
     if len(cjk_a) >= 2 and len(cjk_b) >= 2:
         if cjk_a[:2] == cjk_b[:2]:
             return True
@@ -450,8 +498,8 @@ def _titles_seem_related(rec_a: dict[str, Any], rec_b: dict[str, Any], torrent_t
         bigrams_b = {cjk_b[i : i + 2] for i in range(len(cjk_b) - 1)}
         if len(bigrams_a & bigrams_b) >= 2:
             return True
-    lat_a = {t for t in latin_tokens(f"{rec_a.get('title', '')} {rec_a.get('orig', '')}") if len(t) >= 4}
-    lat_b = {t for t in latin_tokens(f"{rec_b.get('title', '')} {rec_b.get('orig', '')}") if len(t) >= 4}
+    lat_a = {t for t in latin_tokens(txt_a) if len(t) >= 3}
+    lat_b = {t for t in latin_tokens(txt_b) if len(t) >= 3}
     if lat_a & lat_b:
         return True
     return False
@@ -620,16 +668,6 @@ def verify_manifest(
                     aliases=item_aliases,
                     platform=str(rec.get("platform") or ""),
                 )
-                q_obj2 = rec.get("queries") if isinstance(rec.get("queries"), dict) else {}
-                ar = str(q_obj2.get("auto_romaji") or "").strip().lower()
-                if (
-                    ar
-                    and not any(len(latin_tokens(r)) >= 1 for r in strict_refs)
-                    and re.fullmatch(r"[a-z\s'\-]+", ar)
-                    and (len(latin_tokens(ar)) >= 2 or (len(latin_tokens(ar)) == 1 and len(latin_tokens(ar)[0]) >= 7))
-                ):
-                    if ar not in [x.lower() for x in strict_refs]:
-                        strict_refs.append(ar)
                 franchise_heads, _ = extract_franchise_and_subtitles(
                     title=str(rec.get("title") or ""),
                     orig=str(rec.get("orig") or ""),
@@ -732,7 +770,13 @@ def verify_manifest(
         anchor_rec, anchor_shard, anchor_title = unique_ids[0]
         unrelated_ids: list[str] = []
         for other_rec, _oshard, otitle in unique_ids[1:]:
-            if not _titles_seem_related(anchor_rec, other_rec, otitle or anchor_title):
+            if not _titles_seem_related(
+                anchor_rec,
+                other_rec,
+                anchor_title or otitle,
+                other_torrent_title=otitle,
+                catalog_by_id=catalog_by_id,
+            ):
                 unrelated_ids.append(str(other_rec.get("id") or ""))
 
         all_ids_str = ", ".join(str(r.get("id")) for r, _, _ in unique_ids[:6])

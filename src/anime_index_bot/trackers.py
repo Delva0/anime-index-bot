@@ -154,7 +154,7 @@ def build_http_clients(proxy_url: str | None = None) -> list[httpx.AsyncClient]:
         follow_redirects=True,
         trust_env=False,
         timeout=httpx.Timeout(14.0, connect=6.0),
-        limits=httpx.Limits(max_connections=32, max_keepalive_connections=0),
+        limits=httpx.Limits(max_connections=None, max_keepalive_connections=0),
     )
     clients: list[httpx.AsyncClient] = []
     if chosen:
@@ -660,6 +660,7 @@ async def search_anime_trackers(
     ) -> tuple[str | None, str | None]:
         last_err: str | None = None
         for attempt in range(retries + 1):
+            backoff_s = 0.0
             sem = await rate_limiter.acquire_slot(url) if rate_limiter else None
             try:
                 r = await cli.get(
@@ -678,10 +679,11 @@ async def search_anime_trackers(
                         rate_limiter.record_backoff(url, wait_s)
                     last_err = f"http_{r.status_code}"
                     if attempt < retries:
-                        await asyncio.sleep(min(wait_s, 8.0))
-                        continue
-                    return None, last_err
-                last_err = f"http_{r.status_code}"
+                        backoff_s = min(wait_s, 8.0)
+                    else:
+                        return None, last_err
+                else:
+                    last_err = f"http_{r.status_code}"
             except asyncio.CancelledError:
                 raise
             except httpx.TimeoutException:
@@ -692,7 +694,7 @@ async def search_anime_trackers(
                 if sem is not None:
                     sem.release()
             if attempt < retries:
-                await asyncio.sleep(0.45 * (attempt + 1))
+                await asyncio.sleep(backoff_s if backoff_s > 0 else (0.45 * (attempt + 1)))
         return None, last_err or "unknown_error"
 
     async def _q_mikan(q_str: str) -> tuple[str, list[dict[str, Any]], str | None]:

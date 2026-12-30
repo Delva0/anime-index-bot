@@ -5,6 +5,14 @@ on:
     - cron: "0 5 * * 0"
   workflow_dispatch:
     inputs:
+      shard_count:
+        description: "Parallel shards (1..20; 20 = fastest full cold start ~50m)"
+        required: false
+        default: "20"
+      concurrency:
+        description: "Per-runner anime concurrency (1..8)"
+        required: false
+        default: "4"
       force:
         description: "Force re-sync existing items (monotonically unioning new hashes)"
         type: boolean
@@ -14,11 +22,15 @@ on:
         description: "Re-attempt missing items"
         type: boolean
         required: false
-        default: true
+        default: false
       limit_per_shard:
         description: "Optional max items per shard (leave empty for full backfill)"
         required: false
         default: ""
+      max_minutes:
+        description: "Graceful runtime budget per shard in minutes (flushes & exits 0 before timeout)"
+        required: false
+        default: "205"
 
 permissions:
   contents: write
@@ -28,13 +40,63 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      shards: ${{ steps.calc.outputs.shards }}
+      shard_count: ${{ steps.calc.outputs.shard_count }}
+      concurrency: ${{ steps.calc.outputs.concurrency }}
+      refresh_missing: ${{ steps.calc.outputs.refresh_missing }}
+      max_minutes: ${{ steps.calc.outputs.max_minutes }}
+    steps:
+      - name: Compute shard matrix
+        id: calc
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          IN_SHARDS: ${{ github.event.inputs.shard_count }}
+          IN_CONC: ${{ github.event.inputs.concurrency }}
+          IN_REFRESH: ${{ github.event.inputs.refresh_missing }}
+          IN_MAX_MIN: ${{ github.event.inputs.max_minutes }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+
+          event = os.environ.get("EVENT_NAME", "")
+          default_shards = 16 if event == "schedule" else 20
+          raw_s = (os.environ.get("IN_SHARDS") or "").strip()
+          n = int(raw_s) if raw_s.isdigit() else default_shards
+          n = max(1, min(20, n))
+
+          raw_c = (os.environ.get("IN_CONC") or "").strip()
+          conc = int(raw_c) if raw_c.isdigit() else 4
+          conc = max(1, min(8, conc))
+
+          raw_m = (os.environ.get("IN_MAX_MIN") or "").strip()
+          max_min = int(raw_m) if raw_m.isdigit() else 205
+          max_min = max(5, min(225, max_min))
+
+          if event == "schedule":
+              refresh = "true"
+          else:
+              refresh = "true" if os.environ.get("IN_REFRESH") == "true" else "false"
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"shards={json.dumps(list(range(1, n + 1)))}\n")
+              fh.write(f"shard_count={n}\n")
+              fh.write(f"concurrency={conc}\n")
+              fh.write(f"refresh_missing={refresh}\n")
+              fh.write(f"max_minutes={max_min}\n")
+          PY
+
   sync-shard:
+    needs: plan
     runs-on: ubuntu-latest
     timeout-minutes: 240
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: ${{ fromJson(needs.plan.outputs.shards) }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -47,17 +109,21 @@ jobs:
       - name: Install anime-index-bot
         run: python -m pip install --upgrade pip && python -m pip install -e .
 
-      - name: Sync catalog shard ${{ matrix.shard }}/8
+      - name: Sync catalog shard ${{ matrix.shard }}/${{ needs.plan.outputs.shard_count }}
         env:
+          SHARD_TOTAL: ${{ needs.plan.outputs.shard_count }}
+          CONCURRENCY: ${{ needs.plan.outputs.concurrency }}
+          MAX_MINUTES: ${{ needs.plan.outputs.max_minutes }}
           INPUT_FORCE: ${{ github.event.inputs.force }}
-          INPUT_REFRESH: ${{ github.event.inputs.refresh_missing }}
+          INPUT_REFRESH: ${{ needs.plan.outputs.refresh_missing }}
           INPUT_LIMIT: ${{ github.event.inputs.limit_per_shard }}
         run: |
-          ARGS="--manifest-dir manifest --shard ${{ matrix.shard }}/8 --concurrency 3"
+          mkdir -p _shard_delta
+          ARGS="--manifest-dir manifest --out-shards-dir _shard_delta --shard ${{ matrix.shard }}/${SHARD_TOTAL} --concurrency ${CONCURRENCY} --max-minutes ${MAX_MINUTES}"
           if [ "$INPUT_FORCE" = "true" ]; then
             ARGS="$ARGS --force"
           fi
-          if [ "$INPUT_REFRESH" != "false" ]; then
+          if [ "$INPUT_REFRESH" = "true" ]; then
             ARGS="$ARGS --refresh-missing"
           fi
           if [ -n "$INPUT_LIMIT" ]; then
@@ -65,24 +131,33 @@ jobs:
           fi
           anime-index sync $ARGS
 
-      - name: Verify shard output
-        run: anime-index verify --strict --manifest-dir manifest
+      - name: Verify shard delta output
+        run: |
+          if ls _shard_delta/*.jsonl >/dev/null 2>&1; then
+            anime-index verify --strict --manifest-dir manifest --shards-dir _shard_delta
+          else
+            echo "No delta records produced for shard ${{ matrix.shard }}."
+          fi
 
-      - name: Upload shard directory artifact
+      - name: Upload shard delta artifact
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: shards-part-${{ matrix.shard }}
-          path: manifest/shards/*.jsonl
+          path: _shard_delta/*.jsonl
           if-no-files-found: ignore
-          retention-days: 3
+          retention-days: 7
 
   merge-and-compile:
-    needs: sync-shard
+    needs: [plan, sync-shard]
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
@@ -98,16 +173,41 @@ jobs:
           pattern: shards-part-*
           path: _incoming_shards
 
-      - name: Merge shards deterministically
+      - name: Sync latest main & merge shards deterministically
         run: |
+          git fetch origin main
+          git reset --hard origin/main
           shopt -s nullglob
           DIRS=(_incoming_shards/shards-part-*)
           if [ "${#DIRS[@]}" -gt 0 ]; then
             anime-index merge-shards --manifest-dir manifest "${DIRS[@]}"
+          else
+            echo "No incoming shard artifacts found."
           fi
 
       - name: Strict offline manifest verification
-        run: anime-index verify --strict --manifest-dir manifest
+        id: verify
+        continue-on-error: true
+        run: |
+          mkdir -p reports
+          anime-index verify --json --manifest-dir manifest > reports/verify_report.json || true
+          anime-index verify --strict --manifest-dir manifest
+
+      - name: Upload recovery snapshot if strict verification failed
+        if: steps.verify.outcome != 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: merged-shards-recovery
+          path: |
+            manifest/shards/*.jsonl
+            reports/verify_report.json
+          retention-days: 7
+
+      - name: Enforce strict verification gate
+        if: steps.verify.outcome != 'success'
+        run: |
+          echo "Strict manifest verification failed; merged shards & verify_report.json preserved in artifact 'merged-shards-recovery'."
+          exit 1
 
       - name: Compile compact SQLite release asset
         run: anime-index compile --manifest-dir manifest --out dist/anime_pool.db
@@ -122,6 +222,7 @@ jobs:
           path: |
             dist/anime_pool.db
             reports/audit_report.md
+            reports/verify_report.json
           retention-days: 30
 
       - name: Commit merged manifest shards
@@ -133,5 +234,12 @@ jobs:
             echo "No manifest changes to commit."
             exit 0
           fi
-          git commit -m "chore(manifest): weekly catalog backfill ($(date -u +%Y-%m-%d))"
-          git push
+          git commit -m "chore(manifest): catalog backfill ($(date -u +%Y-%m-%d))"
+          for attempt in 1 2 3; do
+            if git push; then
+              exit 0
+            fi
+            echo "Push race detected (attempt $attempt); rebasing..."
+            git pull --rebase origin main
+          done
+          exit 1

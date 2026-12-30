@@ -88,6 +88,7 @@ def _select_sync_targets(
 async def _run_sync_async(args: argparse.Namespace) -> int:
     mdir = Path(args.manifest_dir)
     shards_dir = mdir / "shards"
+    out_shards_dir = Path(args.out_shards_dir) if args.out_shards_dir else shards_dir
     today = _dt.date.today()
 
     cat_path = Path(args.catalog) if args.catalog else find_default_catalog(mdir)
@@ -115,11 +116,14 @@ async def _run_sync_async(args: argparse.Namespace) -> int:
         targets = todo
 
     proxy_eff = resolve_proxy_url(args.proxy)
+    max_seconds = (float(args.max_minutes) * 60.0) if (args.max_minutes is not None and float(args.max_minutes) > 0) else None
     print(
         f"[sync] Catalog={cat_path.name} ({len(catalog)} items), targets={len(targets)}, "
         f"existing={len(existing)}, concurrency={args.concurrency}, "
         f"max_candidates={args.max_candidates}, boxset_probe={args.boxset_probe}, "
-        f"network={'proxy' if proxy_eff else 'direct'}",
+        f"network={'proxy' if proxy_eff else 'direct'}"
+        + (f", out_shards={out_shards_dir}" if args.out_shards_dir else "")
+        + (f", max_minutes={args.max_minutes}" if max_seconds else ""),
         flush=True,
     )
     if not targets:
@@ -131,9 +135,12 @@ async def _run_sync_async(args: argparse.Namespace) -> int:
     pending_writes: dict[str, dict[str, Any]] = {}
     write_lock = asyncio.Lock()
     counts = {"ok": 0, "missing": 0, "unaired": 0}
+    tracker_hits: dict[str, int] = {}
+    tracker_errs: dict[str, int] = {}
     total_cands = 0
     total_probes = 0
     done_cnt = 0
+    budget_skipped = 0
     t0 = time.perf_counter()
 
     async def _flush_batch() -> None:
@@ -142,11 +149,14 @@ async def _run_sync_async(args: argparse.Namespace) -> int:
                 return
             batch = dict(pending_writes)
             pending_writes.clear()
-        upsert_manifest_records(shards_dir, batch)
+        upsert_manifest_records(out_shards_dir, batch)
 
     async def _worker(it: CatalogItem) -> None:
-        nonlocal done_cnt, total_cands, total_probes
+        nonlocal done_cnt, total_cands, total_probes, budget_skipped
         async with sem:
+            if max_seconds is not None and (time.perf_counter() - t0) >= max_seconds:
+                budget_skipped += 1
+                return
             prev_rec = None if args.replace else existing.get(it.id)
             rec = await build_and_verify_item(
                 clients=clients,
@@ -163,6 +173,12 @@ async def _run_sync_async(args: argparse.Namespace) -> int:
             counts[st] = counts.get(st, 0) + 1
             cands = rec.get("candidates") or []
             total_cands += len(cands)
+            for c in cands:
+                for tr in c.get("trackers") or ():
+                    tracker_hits[tr] = tracker_hits.get(tr, 0) + 1
+            for tname, terr in (rec.get("tracker_errors") or {}).items():
+                k = f"{tname}:{terr}"
+                tracker_errs[k] = tracker_errs.get(k, 0) + 1
             probes = int(rec.get("boxset_probes") or 0)
             total_probes += probes
             done_cnt += 1
@@ -196,11 +212,17 @@ async def _run_sync_async(args: argparse.Namespace) -> int:
 
     elapsed = time.perf_counter() - t0
     avg_c = (total_cands / counts["ok"]) if counts["ok"] > 0 else 0.0
-    per_item = (elapsed / len(targets)) if targets else 0.0
+    per_item = (elapsed / done_cnt) if done_cnt else 0.0
     print(
-        f"[sync] Completed {len(targets)} items in {elapsed:.1f}s ({per_item:.2f}s/item): "
+        f"[sync] Completed {done_cnt}/{len(targets)} items in {elapsed:.1f}s ({per_item:.2f}s/item): "
         f"ok={counts['ok']} (total_cands={total_cands}, avg={avg_c:.1f}/ok, boxset_probes={total_probes}), "
-        f"missing={counts['missing']}, unaired={counts['unaired']}",
+        f"missing={counts['missing']}, unaired={counts['unaired']}"
+        + (f", budget_skipped={budget_skipped}" if budget_skipped else ""),
+        flush=True,
+    )
+    print(
+        f"[sync] Tracker telemetry: hits={dict(sorted(tracker_hits.items()))} "
+        f"errors={dict(sorted(tracker_errs.items()))}",
         flush=True,
     )
     return 0
@@ -229,9 +251,10 @@ def _load_optional_catalog_map(mdir: Path, explicit_catalog: str | None) -> dict
 
 def _cmd_verify(args: argparse.Namespace) -> int:
     mdir = Path(args.manifest_dir)
+    sdir = Path(args.shards_dir) if args.shards_dir else None
     cat_map = _load_optional_catalog_map(mdir, args.catalog)
 
-    rep = verify_manifest(mdir, catalog_by_id=cat_map)
+    rep = verify_manifest(mdir, shards_dir=sdir, catalog_by_id=cat_map)
     if args.json:
         print(json.dumps(rep.to_dict(), ensure_ascii=False, indent=2))
     else:
@@ -302,7 +325,7 @@ def build_parser() -> argparse.ArgumentParser:
     pe = sub.add_parser("export-catalog", help="Export read-only Bangumi anime.db -> compact manifest/catalog.jsonl.gz")
     pe.add_argument(
         "--db",
-        default=r"D:\Projects\General\select-anything\data\pools\anime.db",
+        required=True,
         help="Read-only path to Bangumi anime.db",
     )
     pe.add_argument("--out", default="manifest/catalog.jsonl.gz", help="Output .jsonl.gz or .jsonl path")
@@ -311,13 +334,14 @@ def build_parser() -> argparse.ArgumentParser:
     # sync
     ps = sub.add_parser("sync", help="Collect ample valid magnets into the low-cost static full pool (monotonic union)")
     ps.add_argument("--manifest-dir", default="manifest", help="Manifest root directory (contains shards/ and overrides.json)")
+    ps.add_argument("--out-shards-dir", default=None, help="Optional separate shard output directory for CI delta shards")
     ps.add_argument("--catalog", default=None, help="Path to catalog.jsonl.gz or anime.db (auto-detected if omitted)")
     ps.add_argument("--ids", nargs="+", default=None, help="Specific Bangumi IDs (e.g. bgm:328609 bgm:400602)")
     ps.add_argument("--year", type=int, action="append", default=None, help="Filter by release year (repeatable)")
     ps.add_argument("--recent-days", type=int, default=None, help="Filter to items aired within last N days")
     ps.add_argument("--sample-stratified", type=int, default=None, help="Deterministically sample N items stratified by era & platform/NSFW")
     ps.add_argument("--seed", type=int, default=42, help="Random seed for --sample-stratified (default: 42)")
-    ps.add_argument("--shard", default=None, help="1-indexed CI matrix shard slice K/M (e.g. 1/8)")
+    ps.add_argument("--shard", default=None, help="1-indexed CI matrix shard slice K/M (e.g. 1/20)")
     ps.add_argument("--aired-only", action="store_true", help="Exclude unaired future items before sampling/syncing")
     ps.add_argument("--force", action="store_true", help="Re-sync existing items (monotonically unioning new hashes)")
     ps.add_argument("--replace", action="store_true", help="With --force, discard previous candidates instead of monotonic union")
@@ -325,6 +349,7 @@ def build_parser() -> argparse.ArgumentParser:
     ps.add_argument("--concurrency", type=int, default=3, help="Concurrent anime queries (1..8, default: 3)")
     ps.add_argument("--max-candidates", type=int, default=DEFAULT_MAX_CANDIDATES, help=f"Max candidates per anime (default: {DEFAULT_MAX_CANDIDATES})")
     ps.add_argument("--boxset-probe", type=int, default=2, help="Max `.torrent` probes ONLY for ambiguous boxsets when direct hits < 2 (0 = strict zero .torrent downloads)")
+    ps.add_argument("--max-minutes", type=float, default=None, help="Optional graceful runtime budget in minutes (flushes & exits 0 before CI timeout)")
     ps.add_argument("--proxy", default=None, help="Optional HTTP/HTTPS proxy URL (auto-detects env; direct when unset)")
     ps.add_argument("--limit", type=int, default=None, help="Optional max items cap after selection")
     ps.set_defaults(func=_cmd_sync)
@@ -339,6 +364,7 @@ def build_parser() -> argparse.ArgumentParser:
     # verify
     pv = sub.add_parser("verify", help="Run zero-network deterministic quality-gate audit over entire full-pool manifest")
     pv.add_argument("--manifest-dir", default="manifest", help="Manifest root directory")
+    pv.add_argument("--shards-dir", default=None, help="Optional override shards directory (default: <manifest-dir>/shards)")
     pv.add_argument("--catalog", default=None, help="Optional catalog path for cross-checking aliases & unaired status")
     pv.add_argument("--strict", action="store_true", help="Exit non-zero on ANY quality-gate error")
     pv.add_argument("--fail-on-warnings", action="store_true", help="Also exit non-zero on warnings")

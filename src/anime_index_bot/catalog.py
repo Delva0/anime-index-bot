@@ -201,12 +201,6 @@ def load_catalog_sqlite(db_path: Path) -> list[CatalogItem]:
     uri = f"file:{p.as_posix()}?mode=ro"
     conn = sqlite3.connect(uri, uri=True)
     try:
-        tags_map: dict[str, list[str]] = {}
-        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
-        if "item_tags" in tables:
-            for item_id, tag in conn.execute("SELECT id, tag FROM item_tags"):
-                tags_map.setdefault(str(item_id), []).append(str(tag))
-
         items: list[CatalogItem] = []
         for item_id, meta_raw in conn.execute("SELECT id, meta FROM items"):
             meta = json.loads(meta_raw)
@@ -215,12 +209,7 @@ def load_catalog_sqlite(db_path: Path) -> list[CatalogItem]:
             iid = str(item_id)
             rec = dict(meta)
             rec["id"] = iid
-            if iid in tags_map:
-                existing_tags = list(rec.get("tags") or [])
-                for t in tags_map[iid]:
-                    if t not in existing_tags:
-                        existing_tags.append(t)
-                rec["tags"] = existing_tags
+            rec.pop("tags", None)
             items.append(CatalogItem.from_dict(rec))
     finally:
         conn.close()
@@ -261,7 +250,6 @@ def find_default_catalog(manifest_dir: Path) -> Path:
     candidates = [
         manifest_dir / "catalog.jsonl.gz",
         manifest_dir / "catalog.jsonl",
-        Path(r"D:\Projects\General\select-anything\data\pools\anime.db"),
     ]
     for c in candidates:
         if c.exists():

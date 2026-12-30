@@ -460,6 +460,7 @@ def _titles_seem_related(rec_a: dict[str, Any], rec_b: dict[str, Any], torrent_t
 def verify_manifest(
     manifest_dir: Path,
     *,
+    shards_dir: Path | None = None,
     today: _dt.date | None = None,
     catalog_by_id: dict[str, CatalogItem] | None = None,
 ) -> VerificationReport:
@@ -468,7 +469,7 @@ def verify_manifest(
     ref_today = today or _dt.date.today()
     today_iso = ref_today.isoformat()
     mdir = Path(manifest_dir)
-    shards_dir = mdir / "shards"
+    target_shards_dir = Path(shards_dir) if shards_dir is not None else (mdir / "shards")
     overrides = load_overrides(mdir / "overrides.json")
 
     report = VerificationReport()
@@ -498,7 +499,7 @@ def verify_manifest(
     def _warn(code: str, iid: str, shard: str, msg: str) -> None:
         report.warnings.append(VerificationIssue("WARNING", code, iid, shard, msg))
 
-    for sp in iter_shard_files(shards_dir):
+    for sp in iter_shard_files(target_shards_dir):
         stats["shard_files"] += 1
         sname = sp.stem
         prev_sort_key: tuple[int, str] | None = None

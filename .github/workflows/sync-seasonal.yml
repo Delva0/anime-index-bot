@@ -78,4 +78,10 @@ jobs:
             exit 0
           fi
           git commit -m "chore(manifest): daily seasonal sync ($(date -u +%Y-%m-%d))"
-          git push
+          for attempt in 1 2 3; do
+            if git push; then
+              exit 0
+            fi
+            git pull --rebase origin main
+          done
+          exit 1

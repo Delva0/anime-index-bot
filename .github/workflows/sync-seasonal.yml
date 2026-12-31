@@ -29,6 +29,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
@@ -38,14 +40,15 @@ jobs:
       - name: Install anime-index-bot
         run: python -m pip install --upgrade pip && python -m pip install -e .
 
-      - name: Sync aired current & previous year anime
+      - name: Sync aired current & previous year anime (cloud-reachable trackers)
         env:
           INPUT_RECENT_DAYS: ${{ github.event.inputs.recent_days }}
           INPUT_FORCE: ${{ github.event.inputs.force }}
         run: |
+          mkdir -p _delta_shards
           CUR_YEAR=$(date -u +%Y)
           PREV_YEAR=$((CUR_YEAR - 1))
-          EXTRA_ARGS="--aired-only --refresh-missing --concurrency 3"
+          EXTRA_ARGS="--aired-only --refresh-missing --concurrency 3 --tracker mikan --tracker dmhy --tracker nyaa --tracker acgnx --out-shards-dir _delta_shards"
           if [ "$INPUT_FORCE" = "true" ]; then
             EXTRA_ARGS="$EXTRA_ARGS --force"
           fi
@@ -55,33 +58,40 @@ jobs:
             anime-index sync --manifest-dir manifest --year "$CUR_YEAR" --year "$PREV_YEAR" $EXTRA_ARGS
           fi
 
-      - name: Strict offline manifest verification
-        run: anime-index verify --strict --manifest-dir manifest
-
-      - name: Generate audit report
-        run: anime-index report --manifest-dir manifest --out reports/audit_report.md
+      - name: Conflict-free monotonic merge, verify & push
+        run: |
+          if ! ls _delta_shards/*.jsonl >/dev/null 2>&1; then
+            echo "No seasonal delta shards produced."
+            exit 0
+          fi
+          git config user.name "anime-index-bot[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          for attempt in 1 2 3 4 5; do
+            git fetch origin main
+            git reset --hard origin/main
+            anime-index merge-shards --manifest-dir manifest _delta_shards
+            git add manifest/shards/
+            if git diff --cached --quiet; then
+              echo "No manifest changes to commit."
+              exit 0
+            fi
+            anime-index verify --strict --manifest-dir manifest
+            git commit -m "chore(manifest): daily seasonal BT sync ($(date -u +%Y-%m-%d))"
+            if git push origin main; then
+              mkdir -p reports
+              anime-index report --manifest-dir manifest --out reports/audit_report.md
+              exit 0
+            fi
+            echo "Push race detected (attempt $attempt); re-fetching & replaying delta..."
+            sleep 3
+          done
+          exit 1
 
       - name: Upload audit report artifact
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: seasonal-audit-report
           path: reports/audit_report.md
+          if-no-files-found: ignore
           retention-days: 14
-
-      - name: Commit updated manifest shards
-        run: |
-          git config user.name "anime-index-bot[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add manifest/shards/
-          if git diff --cached --quiet; then
-            echo "No manifest changes to commit."
-            exit 0
-          fi
-          git commit -m "chore(manifest): daily seasonal sync ($(date -u +%Y-%m-%d))"
-          for attempt in 1 2 3; do
-            if git push; then
-              exit 0
-            fi
-            git pull --rebase origin main
-          done
-          exit 1

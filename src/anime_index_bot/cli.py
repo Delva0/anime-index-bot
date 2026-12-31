@@ -22,6 +22,7 @@ from .catalog import (
     parse_iso_date,
     partition_shard,
     sample_stratified,
+    update_catalog_from_bangumi_archive,
 )
 from .report import generate_audit_report
 from .rules import DEFAULT_MAX_CANDIDATES
@@ -35,6 +36,7 @@ from .store import (
 )
 from .trackers import TrackerRateLimiter, build_http_clients, resolve_proxy_url
 from .verifier import build_and_verify_item, verify_manifest
+from .web_sync import sync_bilibili_incremental, sync_youtube_incremental
 
 
 def _cmd_export_catalog(args: argparse.Namespace) -> int:
@@ -43,6 +45,146 @@ def _cmd_export_catalog(args: argparse.Namespace) -> int:
     count = export_catalog(db_path, out_path)
     size_kb = out_path.stat().st_size / 1024.0
     print(f"[export-catalog] Exported {count} items from {db_path} -> {out_path} ({size_kb:.1f} KiB)", flush=True)
+    return 0
+
+
+def _cmd_update_catalog(args: argparse.Namespace) -> int:
+    mdir = Path(args.manifest_dir)
+    out_path = Path(args.out) if args.out else (mdir / "catalog.jsonl.gz")
+    arch = Path(args.archive) if args.archive else None
+    proxy_url = resolve_proxy_url(args.proxy)
+    res = update_catalog_from_bangumi_archive(out_path, archive_path=arch, proxy_url=proxy_url)
+    size_kb = out_path.stat().st_size / 1024.0
+    print(
+        f"[update-catalog] Source={res['asset']} | prev={res['previous']} parsed={res['parsed']} "
+        f"added=+{res['added']} updated={res['updated']} total={res['total']} -> {out_path} ({size_kb:.1f} KiB)",
+        flush=True,
+    )
+    return 0
+
+
+def _cmd_sync_youtube(args: argparse.Namespace) -> int:
+    import os as _os
+
+    mdir = Path(args.manifest_dir)
+    api_key = (args.api_key or _os.environ.get("YOUTUBE_API_KEY") or "").strip()
+    if not api_key:
+        print("[sync-youtube] ERROR: Missing --api-key or YOUTUBE_API_KEY environment variable.", file=sys.stderr, flush=True)
+        return 1
+    cat_path = Path(args.catalog) if args.catalog else find_default_catalog(mdir)
+    catalog = load_catalog(cat_path)
+    proxy_url = resolve_proxy_url(args.proxy)
+    ch_file = Path(args.channels_file) if args.channels_file else None
+    by_item, stats = sync_youtube_incremental(
+        mdir,
+        catalog,
+        api_key=api_key,
+        channels_file=ch_file,
+        proxy_url=proxy_url,
+        max_channels=int(args.max_channels or 0),
+        playlist_pages=int(args.playlist_pages or 2),
+        recent_only_refresh=not bool(args.no_recent_refresh),
+        force=bool(args.force),
+    )
+    print(
+        f"[sync-youtube] channels={stats['channels_scanned']} seen={stats['playlists_seen']} "
+        f"matched={stats['playlists_matched']} skipped={stats['playlists_skipped_known']} "
+        f"verified={stats['playlists_verified']} rejected={stats['playlists_rejected']} "
+        f"items={stats['items_updated']} quota_units={stats['quota_units']}",
+        flush=True,
+    )
+    if args.out_web_json:
+        out_p = Path(args.out_web_json)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_text(json.dumps(by_item, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        print(f"[sync-youtube] Wrote web delta -> {out_p} ({len(by_item)} items)", flush=True)
+    elif by_item:
+        import tempfile as _tf
+
+        with _tf.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as tf:
+            json.dump(by_item, tf, ensure_ascii=False)
+            tmp_p = Path(tf.name)
+        try:
+            imp = import_web_links_to_manifest(
+                mdir,
+                tmp_p,
+                catalog_by_id={it.id: it for it in catalog},
+                upgrade_all_schema=False,
+            )
+            print(
+                f"[sync-youtube] Imported {imp['imported_links']} links across {imp['imported_items']} items "
+                f"(newly_ok=+{imp['newly_ok_items']}, shards={imp['shards_written']})",
+                flush=True,
+            )
+        finally:
+            tmp_p.unlink(missing_ok=True)
+    return 0
+
+
+def _cmd_sync_bilibili(args: argparse.Namespace) -> int:
+    mdir = Path(args.manifest_dir)
+    cat_path = Path(args.catalog) if args.catalog else find_default_catalog(mdir)
+    catalog = load_catalog(cat_path)
+    cred_p = Path(args.cred_path) if args.cred_path else None
+    ups_p = Path(args.ups_file) if args.ups_file else None
+    tiers = tuple(t.strip() for t in str(args.tiers or "").split(",") if t.strip())
+    proxy_bd = resolve_proxy_url(args.bangumi_data_proxy) if args.bangumi_data_proxy else None
+
+    by_item, stats = sync_bilibili_incremental(
+        mdir,
+        catalog,
+        cred_path=cred_p,
+        ups_file=ups_p,
+        tiers=tiers or ("T1_OFFICIAL", "T2_CLEAN_ARCHIVE", "T3_STRUCTURED_REUPLOAD"),
+        pgc_pages=int(args.pgc_pages or 0),
+        max_ups=int(args.max_ups or 0),
+        up_pages=int(args.up_pages or 1),
+        proxy_for_bangumi_data=proxy_bd,
+    )
+    if not stats["is_login"]:
+        print(
+            "[sync-bilibili] WARN: Bilibili credential missing or expired (isLogin=False); "
+            "PGC index synced, authenticated UP space scan skipped.",
+            file=sys.stderr,
+            flush=True,
+        )
+    if stats["breaker_tripped"]:
+        print(
+            f"[sync-bilibili] WARN: 4xx circuit breaker tripped ({stats['breaker_reason']}); stopped early safely.",
+            file=sys.stderr,
+            flush=True,
+        )
+    print(
+        f"[sync-bilibili] login={stats['is_login']} pgc_scanned={stats['pgc_scanned']} pgc_new={stats['pgc_matched']} "
+        f"ups={stats['ups_scanned']} up_seen={stats['up_videos_seen']} up_new={stats['up_videos_verified']} "
+        f"dm_veto={stats['up_videos_rejected_dm']} items={stats['items_updated']} http_calls={stats['http_calls']}",
+        flush=True,
+    )
+    if args.out_web_json:
+        out_p = Path(args.out_web_json)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_text(json.dumps(by_item, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        print(f"[sync-bilibili] Wrote web delta -> {out_p} ({len(by_item)} items)", flush=True)
+    elif by_item:
+        import tempfile as _tf
+
+        with _tf.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as tf:
+            json.dump(by_item, tf, ensure_ascii=False)
+            tmp_p = Path(tf.name)
+        try:
+            imp = import_web_links_to_manifest(
+                mdir,
+                tmp_p,
+                catalog_by_id={it.id: it for it in catalog},
+                upgrade_all_schema=False,
+            )
+            print(
+                f"[sync-bilibili] Imported {imp['imported_links']} links across {imp['imported_items']} items "
+                f"(newly_ok=+{imp['newly_ok_items']}, shards={imp['shards_written']})",
+                flush=True,
+            )
+        finally:
+            tmp_p.unlink(missing_ok=True)
     return 0
 
 
@@ -360,6 +502,42 @@ def build_parser() -> argparse.ArgumentParser:
     )
     pe.add_argument("--out", default="manifest/catalog.jsonl.gz", help="Output .jsonl.gz or .jsonl path")
     pe.set_defaults(func=_cmd_export_catalog)
+
+    # update-catalog
+    pu = sub.add_parser("update-catalog", help="Monotonically update manifest/catalog.jsonl.gz from latest bangumi/Archive release")
+    pu.add_argument("--manifest-dir", default="manifest", help="Manifest root directory")
+    pu.add_argument("--out", default=None, help="Output path (default: <manifest-dir>/catalog.jsonl.gz)")
+    pu.add_argument("--archive", default=None, help="Optional local bangumi/Archive dump-*.zip path (offline mode)")
+    pu.add_argument("--proxy", default=None, help="Optional HTTP/HTTPS proxy URL")
+    pu.set_defaults(func=_cmd_update_catalog)
+
+    # sync-youtube
+    pyt = sub.add_parser("sync-youtube", help="Incremental YouTube Data API v3 sync over curated official channels & bangumi-data")
+    pyt.add_argument("--manifest-dir", default="manifest", help="Manifest root directory")
+    pyt.add_argument("--catalog", default=None, help="Path to catalog.jsonl.gz")
+    pyt.add_argument("--api-key", default=None, help="YouTube Data API v3 key (or YOUTUBE_API_KEY env)")
+    pyt.add_argument("--channels-file", default=None, help="Curated YT channels JSON (default: <manifest-dir>/sources/yt_channels.json)")
+    pyt.add_argument("--out-web-json", default=None, help="Write delta JSON instead of modifying manifest/shards directly")
+    pyt.add_argument("--proxy", default=None, help="Optional HTTP/HTTPS proxy URL")
+    pyt.add_argument("--max-channels", type=int, default=0, help="Optional cap on channels scanned (0 = all)")
+    pyt.add_argument("--playlist-pages", type=int, default=2, help="Playlist pages (50/page) per channel (default: 2)")
+    pyt.add_argument("--no-recent-refresh", action="store_true", help="Do not re-check already-known playlists for recent anime")
+    pyt.add_argument("--force", action="store_true", help="Force re-check all matched playlists")
+    pyt.set_defaults(func=_cmd_sync_youtube)
+
+    # sync-bilibili
+    pb = sub.add_parser("sync-bilibili", help="Direct domestic-IP incremental Bilibili PGC + curated T1-T3 UP space sync")
+    pb.add_argument("--manifest-dir", default="manifest", help="Manifest root directory")
+    pb.add_argument("--catalog", default=None, help="Path to catalog.jsonl.gz")
+    pb.add_argument("--cred-path", default=None, help="Bilibili credential.json path (default: ~/.bilibili-cli/credential.json)")
+    pb.add_argument("--ups-file", default=None, help="Curated Bili UPs JSON (default: <manifest-dir>/sources/bili_ups.json)")
+    pb.add_argument("--tiers", default="T1_OFFICIAL,T2_CLEAN_ARCHIVE,T3_STRUCTURED_REUPLOAD", help="Comma-separated UP tiers to scan")
+    pb.add_argument("--pgc-pages", type=int, default=0, help="Max PGC index pages per type (0 = full scan)")
+    pb.add_argument("--max-ups", type=int, default=0, help="Optional cap on UPs scanned (0 = all)")
+    pb.add_argument("--up-pages", type=int, default=1, help="Pages per UP space (default: 1 = latest 30 videos)")
+    pb.add_argument("--bangumi-data-proxy", default=None, help="Optional proxy ONLY for fetching bangumi-data JSON (Bilibili itself ALWAYS stays direct)")
+    pb.add_argument("--out-web-json", default=None, help="Write delta JSON instead of modifying manifest/shards directly")
+    pb.set_defaults(func=_cmd_sync_bilibili)
 
     # sync
     ps = sub.add_parser("sync", help="Collect ample valid magnets into the low-cost static full pool (monotonic union)")

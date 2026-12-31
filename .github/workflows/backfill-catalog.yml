@@ -119,7 +119,7 @@ jobs:
           INPUT_LIMIT: ${{ github.event.inputs.limit_per_shard }}
         run: |
           mkdir -p _shard_delta
-          ARGS="--manifest-dir manifest --out-shards-dir _shard_delta --shard ${{ matrix.shard }}/${SHARD_TOTAL} --concurrency ${CONCURRENCY} --max-minutes ${MAX_MINUTES}"
+          ARGS="--manifest-dir manifest --out-shards-dir _shard_delta --shard ${{ matrix.shard }}/${SHARD_TOTAL} --concurrency ${CONCURRENCY} --max-minutes ${MAX_MINUTES} --tracker mikan --tracker dmhy --tracker nyaa --tracker acgnx"
           if [ "$INPUT_FORCE" = "true" ]; then
             ARGS="$ARGS --force"
           fi
@@ -225,21 +225,29 @@ jobs:
             reports/verify_report.json
           retention-days: 30
 
-      - name: Commit merged manifest shards
+      - name: Commit merged manifest shards (conflict-free replay)
         run: |
           git config user.name "anime-index-bot[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add manifest/shards/
-          if git diff --cached --quiet; then
-            echo "No manifest changes to commit."
-            exit 0
-          fi
-          git commit -m "chore(manifest): catalog backfill ($(date -u +%Y-%m-%d))"
-          for attempt in 1 2 3; do
-            if git push; then
+          shopt -s nullglob
+          DIRS=(_incoming_shards/shards-part-*)
+          for attempt in 1 2 3 4 5; do
+            git fetch origin main
+            git reset --hard origin/main
+            if [ "${#DIRS[@]}" -gt 0 ]; then
+              anime-index merge-shards --manifest-dir manifest "${DIRS[@]}"
+            fi
+            git add manifest/shards/
+            if git diff --cached --quiet; then
+              echo "No manifest changes to commit."
               exit 0
             fi
-            echo "Push race detected (attempt $attempt); rebasing..."
-            git pull --rebase origin main
+            anime-index verify --strict --manifest-dir manifest
+            git commit -m "chore(manifest): catalog backfill ($(date -u +%Y-%m-%d))"
+            if git push origin main; then
+              exit 0
+            fi
+            echo "Push race detected (attempt $attempt); re-fetching & replaying..."
+            sleep 3
           done
           exit 1

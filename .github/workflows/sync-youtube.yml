@@ -1,0 +1,89 @@
+name: Sync YouTube Official
+
+on:
+  schedule:
+    - cron: "30 4 * * *"
+  workflow_dispatch:
+    inputs:
+      playlist_pages:
+        description: "Playlist pages per channel (50/page, default 2)"
+        required: false
+        default: "2"
+      max_channels:
+        description: "Optional cap on channels scanned (0 = all)"
+        required: false
+        default: "0"
+      force:
+        description: "Force re-check all matched playlists"
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-youtube
+  cancel-in-progress: false
+
+jobs:
+  sync-youtube:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install anime-index-bot
+        run: python -m pip install --upgrade pip && python -m pip install -e .
+
+      - name: Incremental YouTube Data API v3 sync
+        env:
+          YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
+          PLAYLIST_PAGES: ${{ github.event.inputs.playlist_pages || '2' }}
+          MAX_CHANNELS: ${{ github.event.inputs.max_channels || '0' }}
+          INPUT_FORCE: ${{ github.event.inputs.force }}
+        run: |
+          if [ -z "$YOUTUBE_API_KEY" ]; then
+            echo "ERROR: YOUTUBE_API_KEY repository secret is not configured." >&2
+            exit 1
+          fi
+          ARGS="--manifest-dir manifest --out-web-json _delta_yt.json --playlist-pages ${PLAYLIST_PAGES} --max-channels ${MAX_CHANNELS}"
+          if [ "$INPUT_FORCE" = "true" ]; then
+            ARGS="$ARGS --force"
+          fi
+          anime-index sync-youtube $ARGS
+
+      - name: Conflict-free monotonic import, verify & push
+        run: |
+          if [ ! -s _delta_yt.json ] || [ "$(tr -d ' \n\r\t' < _delta_yt.json)" = "{}" ]; then
+            echo "No YouTube web deltas produced."
+            exit 0
+          fi
+          git config user.name "anime-index-bot[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          for attempt in 1 2 3 4 5; do
+            git fetch origin main
+            git reset --hard origin/main
+            anime-index import-web --manifest-dir manifest --source _delta_yt.json --no-upgrade-schema
+            git add manifest/shards/
+            if git diff --cached --quiet; then
+              echo "No manifest changes to commit."
+              exit 0
+            fi
+            anime-index verify --strict --manifest-dir manifest
+            git commit -m "chore(manifest): daily YouTube official sync ($(date -u +%Y-%m-%d))"
+            if git push origin main; then
+              exit 0
+            fi
+            echo "Push race detected (attempt $attempt); re-fetching & replaying delta..."
+            sleep 3
+          done
+          exit 1

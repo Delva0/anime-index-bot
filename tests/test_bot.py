@@ -1107,6 +1107,74 @@ class TestStoreVerifierCompileAndE2E(unittest.TestCase):
             self.assertFalse(bad_rep.ok)
             self.assertIn("unaired_has_web_sources", {e.code for e in bad_rep.errors})
 
+    def test_update_catalog_from_bangumi_archive_and_web_matcher(self) -> None:
+        import zipfile
+        from anime_index_bot.catalog import update_catalog_from_bangumi_archive, write_catalog_jsonl
+        from anime_index_bot.web_sync import WebTitleCatalog, audit_danmaku_xml
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cat_out = root / "catalog.jsonl.gz"
+            existing_item = CatalogItem(
+                id="bgm:100",
+                bgm_id=100,
+                title="旧番",
+                orig="OldAnime",
+                aliases=("CustomAlias",),
+                platform="TV",
+                year=2020,
+                date="2020-04-01",
+            )
+            write_catalog_jsonl([existing_item], cat_out)
+
+            # Build tiny mock bangumi/Archive zip with 1 JP anime, 1 updated existing, 1 CN non-JP anime, 1 book
+            zpath = root / "dump-2026-12-29.zip"
+            rows = [
+                {"id": 100, "type": 2, "name": "OldAnime", "name_cn": "旧番重制", "platform": 1, "date": "2020-04-01", "nsfw": False, "meta_tags": ["日本", "科幻"], "infobox": "|别名={\n[OldAlias]\n}"},
+                {"id": 400602, "type": 2, "name": "葬送のフリーレン", "name_cn": "葬送的芙莉莲", "platform": 1, "date": "2023-09-29", "nsfw": False, "meta_tags": ["日本", "奇幻"]},
+                {"id": 400603, "type": 2, "name": "葬送のフリーレン 第2期", "name_cn": "葬送的芙莉莲 第二季", "platform": 1, "date": "2026-01-16", "nsfw": False, "meta_tags": ["日本", "奇幻"]},
+                {"id": 999001, "type": 2, "name": "FutureAnime", "name_cn": "未来新番", "platform": 1, "date": "2027-07-01", "nsfw": False, "meta_tags": ["日本"]},
+                {"id": 888001, "type": 2, "name": "国漫测试", "name_cn": "国漫测试", "platform": 5, "date": "2024-01-01", "nsfw": False, "meta_tags": ["中国"]},
+                {"id": 777001, "type": 1, "name": "NotAnimeBook", "name_cn": "漫画", "platform": 1, "date": "2024-01-01", "nsfw": False, "meta_tags": ["日本"]},
+            ]
+            with zipfile.ZipFile(zpath, "w") as zf:
+                zf.writestr("subject.jsonlines", "\n".join(json.dumps(r, ensure_ascii=False) for r in rows))
+
+            st = update_catalog_from_bangumi_archive(cat_out, archive_path=zpath)
+            self.assertEqual(st["added"], 3)  # 400602, 400603, 999001 (888001 non-JP & 777001 book dropped!)
+            self.assertEqual(st["updated"], 1)  # bgm:100 updated while keeping CustomAlias
+            loaded = {it.id: it for it in load_catalog(cat_out)}
+            self.assertIn("CustomAlias", loaded["bgm:100"].aliases)
+            self.assertIn("OldAlias", loaded["bgm:100"].aliases)
+            self.assertNotIn("bgm:888001", loaded)
+
+            # Test competitive WebTitleCatalog matching & strict zero-FP guards
+            matcher = WebTitleCatalog(
+                list(loaded.values()),
+                extra_aliases_by_bgm={400602: ["葬送的芙莉蓮"]},
+                today=_dt.date(2026, 12, 31),
+            )
+            # Traditional Chinese TW title -> S1
+            m1 = matcher.match_title("葬送的芙莉蓮｜Muse木棉花 動畫 線上看")
+            self.assertIsNotNone(m1)
+            self.assertEqual(m1[0].bgm_id, 400602)
+            # Explicit Season 2 -> S2
+            m2 = matcher.match_title("【1080P】葬送的芙莉莲 第二季 全集")
+            self.assertIsNotNone(m2)
+            self.assertEqual(m2[0].bgm_id, 400603)
+            # PV/Trailer veto -> None
+            self.assertIsNone(matcher.match_title("葬送的芙莉莲 正式预告 PV"))
+            # Future 2027 anime -> NEVER matched
+            self.assertIsNone(matcher.match_title("未来新番 全12话"))
+
+            # Test danmaku minefield veto
+            ok_dm, vetos = audit_danmaku_xml(b"<i><d>good</d><d>nice</d></i>")
+            self.assertTrue(ok_dm)
+            self.assertEqual(vetos, [])
+            bad_dm, vetos2 = audit_danmaku_xml("<i><d>怎么加速了</d><d>真的加速了受不了</d></i>".encode("utf-8"))
+            self.assertFalse(bad_dm)
+            self.assertTrue(any(v.startswith("speed_altered:") for v in vetos2))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,79 @@
+name: Publish Compiled Pool Release
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "manifest/shards/**"
+      - "manifest/overrides.json"
+  schedule:
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publish-pool
+  cancel-in-progress: true
+
+jobs:
+  publish-pool:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check whether latest-pool release already matches HEAD
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          HEAD_SHA=$(git rev-parse HEAD)
+          echo "head_sha=${HEAD_SHA}" >> "$GITHUB_OUTPUT"
+          if [ "$EVENT_NAME" = "schedule" ]; then
+            BODY=$(gh release view latest-pool --json body --jq '.body' 2>/dev/null || true)
+            if echo "$BODY" | grep -q "$HEAD_SHA"; then
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              echo "Release latest-pool already matches ${HEAD_SHA}; skipping rebuild."
+              exit 0
+            fi
+          fi
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Python 3.12
+        if: steps.check.outputs.skip != 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install anime-index-bot
+        if: steps.check.outputs.skip != 'true'
+        run: python -m pip install --upgrade pip && python -m pip install -e .
+
+      - name: Strict verify, compile SQLite & generate audit report
+        if: steps.check.outputs.skip != 'true'
+        run: |
+          mkdir -p dist reports
+          anime-index verify --strict --manifest-dir manifest
+          anime-index compile --skip-verify --manifest-dir manifest --out dist/anime_pool.db
+          anime-index report --manifest-dir manifest --out reports/audit_report.md
+
+      - name: Publish rolling latest-pool GitHub Release
+        if: steps.check.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HEAD_SHA: ${{ steps.check.outputs.head_sha }}
+        run: |
+          NOTES="Automated Schema v3 unified anime pool (BT + Bilibili + YouTube).\n\n- Commit: \`${HEAD_SHA}\`\n- Built: $(date -u +%Y-%m-%dT%H:%M:%SZ)\n- Direct SQLite download: \`anime_pool.db\`"
+          if gh release view latest-pool >/dev/null 2>&1; then
+            gh release upload latest-pool dist/anime_pool.db reports/audit_report.md --clobber
+            gh release edit latest-pool --target main --notes "$(printf "$NOTES")"
+          else
+            gh release create latest-pool dist/anime_pool.db reports/audit_report.md \
+              --target main \
+              --title "Latest Unified Anime Pool (Schema v3)" \
+              --notes "$(printf "$NOTES")"
+          fi

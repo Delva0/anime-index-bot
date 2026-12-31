@@ -1,0 +1,320 @@
+{
+  "version": 1,
+  "channels": [
+    {
+      "channel_id": "UC0wNSTMWIL3qaorLx0jie6A",
+      "handle": "@AniOneAsia",
+      "name": "Ani-One Asia",
+      "region": "SEA",
+      "cold_hits": 433
+    },
+    {
+      "channel_id": "UCgdwtyqBunlRb-i-7PnCssQ",
+      "handle": "@MuseTW",
+      "name": "Muse木棉花-TW",
+      "region": "TW",
+      "cold_hits": 427
+    },
+    {
+      "channel_id": "UC45ONEZZfMDZCnEhgYmVu-A",
+      "handle": "UC45ONEZZfMDZCnEhgYmVu-A",
+      "name": "Ani-One中文官方動畫頻道",
+      "region": "TW/HK",
+      "cold_hits": 421
+    },
+    {
+      "channel_id": "UC8I6E03SVRqPgAnrlrQfoYg",
+      "handle": "@MuseMalaysia",
+      "name": "Muse Malaysia",
+      "region": "MY",
+      "cold_hits": 375
+    },
+    {
+      "channel_id": "UCZGEjiTMwMv-Mf-t3VLBlJQ",
+      "handle": "@AniOnePhilippines",
+      "name": "Ani-One Philippines",
+      "region": "PH",
+      "cold_hits": 318
+    },
+    {
+      "channel_id": "UCGbshtvS9t-8CW11W7TooQg",
+      "handle": "@MuseAsia",
+      "name": "Muse Asia",
+      "region": "SEA",
+      "cold_hits": 314
+    },
+    {
+      "channel_id": "UCOsFUU8EtJGDd6-AouF_MwQ",
+      "handle": "@MuseHK",
+      "name": "Muse木棉花-HK",
+      "region": "HK/MO",
+      "cold_hits": 313
+    },
+    {
+      "channel_id": "UC6sKhWSlPSWIh6e4ukisDHQ",
+      "handle": "@MusePhilippines",
+      "name": "Muse Philippines",
+      "region": "PH",
+      "cold_hits": 235
+    },
+    {
+      "channel_id": "UCUn0hEbVJc273anl_0ozDMQ",
+      "handle": "UCUn0hEbVJc273anl_0ozDMQ",
+      "name": "Ani-One Indonesia",
+      "region": "ID",
+      "cold_hits": 187
+    },
+    {
+      "channel_id": "UCYYhAzgWuxPauRXdPpLAX3Q",
+      "handle": "UCYYhAzgWuxPauRXdPpLAX3Q",
+      "name": "Muse India",
+      "region": "IN",
+      "cold_hits": 172
+    },
+    {
+      "channel_id": "UCw2bdNSXh4x6e0NCduVoxMQ",
+      "handle": "@AniOneThailand",
+      "name": "Ani-One Thailand",
+      "region": "TH",
+      "cold_hits": 155
+    },
+    {
+      "channel_id": "UCxxnxya_32jcKj4yN1_kD7A",
+      "handle": "@MuseIndonesia",
+      "name": "Muse Indonesia",
+      "region": "ID",
+      "cold_hits": 128
+    },
+    {
+      "channel_id": "UC7HSkveUtUDfvHoqzAk4Qmg",
+      "handle": "@AniOneVietnam",
+      "name": "Ani-One Vietnam",
+      "region": "VN",
+      "cold_hits": 122
+    },
+    {
+      "channel_id": "UC67pLBZ_z4Gd46t6mW7uHjA",
+      "handle": "UC67pLBZ_z4Gd46t6mW7uHjA",
+      "name": "Ani-One India",
+      "region": "IN",
+      "cold_hits": 81
+    },
+    {
+      "channel_id": "UCott96qGP5ADmsB_yNQMvDA",
+      "handle": "@MuseVietnam",
+      "name": "Muse Việt Nam",
+      "region": "VN",
+      "cold_hits": 65
+    },
+    {
+      "channel_id": "UCQFyMGc6h30NMCd6HCk0ZPA",
+      "handle": "@MadeByBilibili",
+      "name": "哔哩哔哩动画Anime Made By Bilibili - 欢迎订阅 -",
+      "region": "GLOBAL",
+      "cold_hits": 60
+    },
+    {
+      "channel_id": "UCC-g5hWSvCbdB8HQQIA0_pg",
+      "handle": "@TropicsAnimeAsia",
+      "name": "Tropics Anime Asia",
+      "region": "SEA",
+      "cold_hits": 57
+    },
+    {
+      "channel_id": "UCwUBFuggz861PvFtHun1J9w",
+      "handle": "@geidaianimation",
+      "name": "GEIDAI ANIMATION",
+      "region": "GLOBAL",
+      "cold_hits": 31
+    },
+    {
+      "channel_id": "UCWzenZSy9GJBcPzdSm-UX5w",
+      "handle": "UCWzenZSy9GJBcPzdSm-UX5w",
+      "name": "【モンスト】ストライクワールド公式",
+      "region": "JP",
+      "cold_hits": 20
+    },
+    {
+      "channel_id": "UCUlvYyW7UVtNJQ1KTv_Bsdg",
+      "handle": "UCUlvYyW7UVtNJQ1KTv_Bsdg",
+      "name": "Nozomi Entertainment",
+      "region": "GLOBAL",
+      "cold_hits": 16
+    },
+    {
+      "channel_id": "UCCPYSMEnbeepGM7RU6qxyUA",
+      "handle": "UCCPYSMEnbeepGM7RU6qxyUA",
+      "name": "Muse木棉花-闔家歡",
+      "region": "TW",
+      "cold_hits": 12
+    },
+    {
+      "channel_id": "UCejtUitnpnf8Be-v5NuDSLw",
+      "handle": "@GundamInfo",
+      "name": "GUNDAM CHANNEL INTL",
+      "region": "GLOBAL",
+      "cold_hits": 11
+    },
+    {
+      "channel_id": "UCyach7GHJDlXTv6h3fcNwqg",
+      "handle": "UCyach7GHJDlXTv6h3fcNwqg",
+      "name": "手塚プロダクション公式チャンネル",
+      "region": "JP",
+      "cold_hits": 10
+    },
+    {
+      "channel_id": "UC_SI1j1d8vJo_rYMV5o_dRg",
+      "handle": "@PokemonCoJp",
+      "name": "ポケモン公式YouTubeチャンネル",
+      "region": "JP",
+      "cold_hits": 9
+    },
+    {
+      "channel_id": "UCzGf0DdUJVrsbcWL3e_tK1Q",
+      "handle": "UCzGf0DdUJVrsbcWL3e_tK1Q",
+      "name": "Anime! on TMS Official Channel",
+      "region": "GLOBAL",
+      "cold_hits": 9
+    },
+    {
+      "channel_id": "UC14Yc2Qv92DMuyNRlHvpo2Q",
+      "handle": "@TOHOanimation",
+      "name": "TOHO animation チャンネル",
+      "region": "DUMP_AUTO",
+      "cold_hits": 8
+    },
+    {
+      "channel_id": "UC14QT5j2nQI8lKBCGtrrBQA",
+      "handle": "@aniplex",
+      "name": "アニプレックス チャンネル",
+      "region": "JP",
+      "cold_hits": 8
+    },
+    {
+      "channel_id": "UCkVvAm5jb62IMIJQj4wPVGA",
+      "handle": "UCkVvAm5jb62IMIJQj4wPVGA",
+      "name": "TMSアニメ公式チャンネル",
+      "region": "JP",
+      "cold_hits": 8
+    },
+    {
+      "channel_id": "UCq3QYqi71H9E55DBmyu14Zw",
+      "handle": "UCq3QYqi71H9E55DBmyu14Zw",
+      "name": "サンリオキャラクターズ【公式】",
+      "region": "JP",
+      "cold_hits": 8
+    },
+    {
+      "channel_id": "UCPZkYpT5XIUou8sV8zk-3jQ",
+      "handle": "UCPZkYpT5XIUou8sV8zk-3jQ",
+      "name": "RetroCrush",
+      "region": "GLOBAL",
+      "cold_hits": 6
+    },
+    {
+      "channel_id": "UCY5fcqgSrQItPAX_Z5Frmwg",
+      "handle": "@KADOKAWAanime",
+      "name": "KADOKAWAanime",
+      "region": "JP",
+      "cold_hits": 5
+    },
+    {
+      "channel_id": "UC-cXutYzvqARF5wNKx1KCNA",
+      "handle": "UC-cXutYzvqARF5wNKx1KCNA",
+      "name": "ShoProアニメチャンネル",
+      "region": "JP",
+      "cold_hits": 5
+    },
+    {
+      "channel_id": "UCC-p7pOxNvWo3Vfu0TeFFhw",
+      "handle": "UCC-p7pOxNvWo3Vfu0TeFFhw",
+      "name": "MIXI_ANIME(XFLAG ANIME)",
+      "region": "JP",
+      "cold_hits": 5
+    },
+    {
+      "channel_id": "UCQ5URCSs1f5Cz9rh-cDGxNQ",
+      "handle": "UCQ5URCSs1f5Cz9rh-cDGxNQ",
+      "name": "バンダイナムコフィルムワークス チャンネル",
+      "region": "JP",
+      "cold_hits": 5
+    },
+    {
+      "channel_id": "UCUsB9KTwSGgPlIARzdaKb_Q",
+      "handle": "UCUsB9KTwSGgPlIARzdaKb_Q",
+      "name": "寶可夢 官方",
+      "region": "TW",
+      "cold_hits": 4
+    },
+    {
+      "channel_id": "UCsj_CYajUSQ2ca8bYCMan9g",
+      "handle": "@ItsAnimeJP",
+      "name": "It's Anime powered by REMOW",
+      "region": "GLOBAL",
+      "cold_hits": 3
+    },
+    {
+      "channel_id": "UCLhgIX2L5ZCaWdlaxR_oTAg",
+      "handle": "@ToeiAnimationjp",
+      "name": "東映アニメーション公式YouTubeチャンネル",
+      "region": "JP",
+      "cold_hits": 3
+    },
+    {
+      "channel_id": "UCjfAEJZdfbIjVHdo5yODfyQ",
+      "handle": "@MAPPAchannel",
+      "name": "MAPPA CHANNEL",
+      "region": "JP",
+      "cold_hits": 2
+    },
+    {
+      "channel_id": "UC7wu64jFsV02bbu6UHUd7JA",
+      "handle": "UC7wu64jFsV02bbu6UHUd7JA",
+      "name": "ガンダムチャンネル",
+      "region": "JP",
+      "cold_hits": 2
+    },
+    {
+      "channel_id": "UC9iC5kXiHNJCCDjEi1lD3UA",
+      "handle": "UC9iC5kXiHNJCCDjEi1lD3UA",
+      "name": "アニメタイムズ",
+      "region": "JP",
+      "cold_hits": 2
+    },
+    {
+      "channel_id": "UCR1r4GPUBvdI0EJBpxKYPQQ",
+      "handle": "UCR1r4GPUBvdI0EJBpxKYPQQ",
+      "name": "Pokémon Asia ENG",
+      "region": "SEA",
+      "cold_hits": 2
+    },
+    {
+      "channel_id": "UCUUekIrulAiJnUOawqBRwZQ",
+      "handle": "UCUUekIrulAiJnUOawqBRwZQ",
+      "name": "東映アニメーションミュージアムチャンネル",
+      "region": "JP",
+      "cold_hits": 2
+    },
+    {
+      "channel_id": "UCnBj9CULLD4Zbk_uZh2hnZQ",
+      "handle": "UCnBj9CULLD4Zbk_uZh2hnZQ",
+      "name": "フル☆アニメTV",
+      "region": "JP",
+      "cold_hits": 2
+    },
+    {
+      "channel_id": "UC-1rx8j9Ggp8mp4uD0ZdEIA",
+      "handle": "@TheCGBros",
+      "name": "TheCGBros",
+      "region": "GLOBAL",
+      "cold_hits": 1
+    },
+    {
+      "channel_id": "UCwrjU-fU8uUW6GFKwdpBdIA",
+      "handle": "@PokemonAsiaOfficial",
+      "name": "Anime asia official",
+      "region": "SEA",
+      "cold_hits": 0
+    }
+  ]
+}

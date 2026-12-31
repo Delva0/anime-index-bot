@@ -1,0 +1,56 @@
+name: Update Bangumi Catalog
+
+on:
+  schedule:
+    - cron: "0 2 * * 3"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-catalog
+  cancel-in-progress: false
+
+jobs:
+  update-catalog:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install anime-index-bot
+        run: python -m pip install --upgrade pip && python -m pip install -e .
+
+      - name: Monotonically update manifest/catalog.jsonl.gz from bangumi/Archive
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git config user.name "anime-index-bot[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          for attempt in 1 2 3; do
+            git fetch origin main
+            git reset --hard origin/main
+            anime-index update-catalog --manifest-dir manifest
+            git add manifest/catalog.jsonl.gz
+            if git diff --cached --quiet; then
+              echo "Catalog already up to date."
+              exit 0
+            fi
+            anime-index verify --strict --manifest-dir manifest
+            git commit -m "chore(catalog): sync latest bangumi/Archive ($(date -u +%Y-%m-%d))"
+            if git push origin main; then
+              exit 0
+            fi
+            echo "Push race detected (attempt $attempt); retrying..."
+            sleep 3
+          done
+          exit 1

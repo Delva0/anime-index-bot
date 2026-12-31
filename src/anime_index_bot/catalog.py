@@ -12,13 +12,40 @@ import random
 import re
 import sqlite3
 import tempfile
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import httpx
+
 _UNSCHEDULED_GENRES = frozenset({"未定档", "未确定", "企划中止"})
 _NSFW_GENRES = frozenset({"里番", "3D里番", "18禁", "Hentai", "R18"})
 _ISO_DATE_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})$")
+
+BANGUMI_ARCHIVE_API = "https://api.github.com/repos/bangumi/Archive/releases/latest"
+_BGM_PLATFORM_NAMES: dict[int, str] = {
+    0: "其他",
+    1: "TV",
+    2: "OVA",
+    3: "剧场版",
+    5: "WEB",
+    2006: "动态漫画",
+}
+_BGM_NON_JP_REGIONS = frozenset({
+    "中国", "国产", "国漫", "中国大陆", "大陆", "台湾", "中国台湾", "香港", "中国香港",
+    "欧美", "美国", "美漫", "法国", "英国", "俄罗斯", "苏联", "加拿大", "韩国", "韩漫",
+    "德国", "西班牙", "意大利", "澳大利亚", "捷克", "波兰", "巴西", "印度", "泰国",
+    "新加坡", "马来西亚", "荷兰", "比利时", "瑞典", "丹麦", "芬兰", "挪威", "爱尔兰",
+    "墨西哥", "阿根廷", "新西兰", "乌克兰", "日本以外", "迪士尼", "迪斯尼", "皮克斯", "梦工厂",
+})
+_BGM_GENRE_NOISE = frozenset({
+    "TV", "OVA", "OAD", "WEB", "剧场版", "日本", "中国", "欧美", "美国", "韩国",
+    "动态漫画", "R18", "里番", "动画",
+})
+_BGM_INFOBOX_REGION_RE = re.compile(r"\|\s*(?:制片)?国家/地区\s*=\s*([^\r\n]+)")
+_BGM_INFOBOX_ALIAS_BLOCK_RE = re.compile(r"\|\s*别名\s*=\s*\{(.*?)\}", re.S)
+_BGM_INFOBOX_ALIAS_ITEM_RE = re.compile(r"\[(?:[^\]|]*\|)?([^\[\]\r\n]+)\]")
 
 
 def is_item_nsfw(item: CatalogItem | dict[str, Any]) -> bool:
@@ -259,9 +286,9 @@ def find_default_catalog(manifest_dir: Path) -> Path:
     )
 
 
-def export_catalog(db_path: Path, out_path: Path) -> int:
-    """Export read-only `anime.db` into deterministic compact `manifest/catalog.jsonl.gz` (or `.jsonl`)."""
-    items = load_catalog_sqlite(db_path)
+def write_catalog_jsonl(items: list[CatalogItem], out_path: Path) -> int:
+    """Atomically write deterministic sorted `CatalogItem` list to `.jsonl.gz` or `.jsonl`."""
+    ordered = sorted(items, key=lambda x: (x.bgm_id, x.id))
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=".catalog_", suffix=".tmp", dir=str(out.parent))
@@ -271,12 +298,12 @@ def export_catalog(db_path: Path, out_path: Path) -> int:
         if out.suffix == ".gz":
             with open(tmp_path, "wb") as raw_fh:
                 with gzip.GzipFile(filename="", mode="wb", fileobj=raw_fh, compresslevel=9, mtime=0) as gz:
-                    for it in items:
+                    for it in ordered:
                         line = json.dumps(it.to_compact_dict(), ensure_ascii=False, separators=(",", ":")) + "\n"
                         gz.write(line.encode("utf-8"))
         else:
             with open(tmp_path, "wt", encoding="utf-8", newline="\n") as fh:
-                for it in items:
+                for it in ordered:
                     fh.write(json.dumps(it.to_compact_dict(), ensure_ascii=False, separators=(",", ":")) + "\n")
         os.replace(tmp_path, out)
     finally:
@@ -285,7 +312,217 @@ def export_catalog(db_path: Path, out_path: Path) -> int:
                 tmp_path.unlink()
             except OSError:
                 pass
-    return len(items)
+    return len(ordered)
+
+
+def export_catalog(db_path: Path, out_path: Path) -> int:
+    """Export read-only `anime.db` into deterministic compact `manifest/catalog.jsonl.gz` (or `.jsonl`)."""
+    items = load_catalog_sqlite(db_path)
+    return write_catalog_jsonl(items, out_path)
+
+
+def _clean_bgm_ws(s: Any) -> str:
+    if not s:
+        return ""
+    return re.sub(r"\s+", " ", str(s)).strip()
+
+
+def _extract_bgm_aliases(infobox: str) -> tuple[str, ...]:
+    if not infobox:
+        return ()
+    m = _BGM_INFOBOX_ALIAS_BLOCK_RE.search(infobox)
+    if not m:
+        return ()
+    out: list[str] = []
+    seen: set[str] = set()
+    for raw in _BGM_INFOBOX_ALIAS_ITEM_RE.findall(m.group(1)):
+        a = _clean_bgm_ws(raw)
+        if a and len(a) <= 100 and a.lower() not in seen:
+            seen.add(a.lower())
+            out.append(a)
+            if len(out) >= 12:
+                break
+    return tuple(out)
+
+
+def _is_bgm_non_jp(obj: dict[str, Any]) -> bool:
+    mt = set(obj.get("meta_tags") or [])
+    if "日本" in mt:
+        return False
+    if mt & _BGM_NON_JP_REGIONS:
+        return True
+    utags = {t["name"] for t in (obj.get("tags") or [])[:15] if isinstance(t, dict) and t.get("name")}
+    if "日本" in utags:
+        return False
+    if utags & _BGM_NON_JP_REGIONS:
+        return True
+    infobox = str(obj.get("infobox") or "")
+    m = _BGM_INFOBOX_REGION_RE.search(infobox)
+    if m:
+        val = m.group(1)
+        if "日本" in val:
+            return False
+        if any(reg in val for reg in _BGM_NON_JP_REGIONS):
+            return True
+    if obj.get("platform") == 2006:
+        return True
+    return False
+
+
+def parse_bangumi_archive_zip(archive_path: Path) -> list[CatalogItem]:
+    """Parse Japanese anime subjects (`type == 2`) from an official `bangumi/Archive` zip dump."""
+    items: list[CatalogItem] = []
+    with zipfile.ZipFile(archive_path) as zf:
+        with zf.open("subject.jsonlines") as fh:
+            for line in fh:
+                obj = json.loads(line)
+                if obj.get("type") != 2:
+                    continue
+                if _is_bgm_non_jp(obj):
+                    continue
+                sid = int(obj["id"])
+                date_str = _clean_bgm_ws(obj.get("date"))
+                year = int(date_str[:4]) if len(date_str) >= 4 and date_str[:4].isdigit() else None
+
+                genres: list[str] = []
+                gseen: set[str] = set()
+                for mt in obj.get("meta_tags") or []:
+                    if mt and mt not in _BGM_GENRE_NOISE and mt not in gseen:
+                        gseen.add(mt)
+                        genres.append(str(mt))
+                for t in (obj.get("tags") or [])[:8]:
+                    tn = t.get("name") if isinstance(t, dict) else None
+                    if tn and tn not in _BGM_GENRE_NOISE and not str(tn).isdigit() and len(str(tn)) <= 12 and tn not in gseen:
+                        gseen.add(tn)
+                        genres.append(str(tn))
+                        if len(genres) >= 10:
+                            break
+
+                title = _clean_bgm_ws(obj.get("name_cn")) or _clean_bgm_ws(obj.get("name"))
+                orig = _clean_bgm_ws(obj.get("name"))
+                if not title and not orig:
+                    continue
+                items.append(
+                    CatalogItem(
+                        id=f"bgm:{sid}",
+                        bgm_id=sid,
+                        title=title,
+                        orig=orig,
+                        aliases=_extract_bgm_aliases(str(obj.get("infobox") or "")),
+                        platform=_BGM_PLATFORM_NAMES.get(int(obj.get("platform") or 0), "其他"),
+                        year=year,
+                        date=date_str,
+                        nsfw=bool(obj.get("nsfw")),
+                        genres=tuple(genres),
+                    )
+                )
+    items.sort(key=lambda x: (x.bgm_id, x.id))
+    return items
+
+
+def update_catalog_from_bangumi_archive(
+    out_path: Path,
+    *,
+    archive_path: Path | None = None,
+    proxy_url: str | None = None,
+) -> dict[str, Any]:
+    """Download latest official `bangumi/Archive` dump (or read `archive_path`) and monotonically
+    update `manifest/catalog.jsonl.gz` without ever removing existing IDs."""
+    out = Path(out_path)
+    existing: dict[str, CatalogItem] = {}
+    if out.exists():
+        for it in load_catalog_jsonl(out):
+            existing[it.id] = it
+
+    tmp_zip: Path | None = None
+    asset_name = ""
+    try:
+        if archive_path is not None:
+            zip_path = Path(archive_path)
+            asset_name = zip_path.name
+        else:
+            headers = {"User-Agent": "anime-index-bot/0.1"}
+            gh_tok = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+            if gh_tok:
+                headers["Authorization"] = f"Bearer {gh_tok}"
+            client_kwargs: dict[str, Any] = {
+                "timeout": httpx.Timeout(60.0, connect=15.0),
+                "follow_redirects": True,
+                "headers": headers,
+            }
+            if proxy_url:
+                client_kwargs["proxy"] = proxy_url
+            with httpx.Client(**client_kwargs) as client:
+                rel = client.get(BANGUMI_ARCHIVE_API)
+                rel.raise_for_status()
+                zips = sorted(
+                    (a for a in (rel.json().get("assets") or []) if str(a.get("name", "")).endswith(".zip")),
+                    key=lambda a: a["name"],
+                )
+                if not zips:
+                    raise RuntimeError("No .zip asset found in bangumi/Archive latest release")
+                latest = zips[-1]
+                asset_name = str(latest["name"])
+                fd, tmp_name = tempfile.mkstemp(prefix="bgm_archive_", suffix=".zip")
+                os.close(fd)
+                tmp_zip = Path(tmp_name)
+                with client.stream("GET", latest["browser_download_url"], timeout=300.0) as resp:
+                    resp.raise_for_status()
+                    with open(tmp_zip, "wb") as fh:
+                        for chunk in resp.iter_bytes(chunk_size=1024 * 256):
+                            fh.write(chunk)
+            zip_path = tmp_zip
+
+        fresh_items = parse_bangumi_archive_zip(zip_path)
+    finally:
+        if tmp_zip is not None and tmp_zip.exists():
+            try:
+                tmp_zip.unlink()
+            except OSError:
+                pass
+
+    merged = dict(existing)
+    added = 0
+    updated = 0
+    for it in fresh_items:
+        prev = merged.get(it.id)
+        if prev is None:
+            merged[it.id] = it
+            added += 1
+        else:
+            # Preserve any existing aliases that might not be in the new dump, while updating metadata
+            alias_merged = list(it.aliases)
+            seen_a = {a.lower() for a in alias_merged}
+            for old_a in prev.aliases:
+                if old_a.lower() not in seen_a:
+                    seen_a.add(old_a.lower())
+                    alias_merged.append(old_a)
+            new_it = CatalogItem(
+                id=it.id,
+                bgm_id=it.bgm_id,
+                title=it.title or prev.title,
+                orig=it.orig or prev.orig,
+                aliases=tuple(alias_merged[:16]),
+                platform=it.platform or prev.platform,
+                year=it.year if it.year is not None else prev.year,
+                date=it.date or prev.date,
+                nsfw=it.nsfw or prev.nsfw,
+                genres=it.genres or prev.genres,
+                tags=prev.tags,
+            )
+            if new_it != prev:
+                merged[it.id] = new_it
+                updated += 1
+
+    total = write_catalog_jsonl(list(merged.values()), out)
+    return {
+        "asset": asset_name,
+        "previous": len(existing),
+        "parsed": len(fresh_items),
+        "added": added,
+        "updated": updated,
+        "total": total,
+    }
 
 
 def _era_bucket(item: CatalogItem, ref_year: int) -> str:

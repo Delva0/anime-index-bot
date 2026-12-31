@@ -1,0 +1,875 @@
+{
+  "version": 1,
+  "ups": [
+    {
+      "mid": 88963674,
+      "name": "鲤鳐official",
+      "tier": "T1_OFFICIAL",
+      "cold_hits": 11
+    },
+    {
+      "mid": 3546925024414310,
+      "name": "偶像大师官方",
+      "tier": "T1_OFFICIAL",
+      "cold_hits": 3
+    },
+    {
+      "mid": 22445,
+      "name": "坂上智代",
+      "tier": "T2_CLEAN_ARCHIVE",
+      "cold_hits": 0
+    },
+    {
+      "mid": 362076,
+      "name": "我是拳叔",
+      "tier": "T2_CLEAN_ARCHIVE",
+      "cold_hits": 0
+    },
+    {
+      "mid": 381963,
+      "name": "阿良良木飞鱼",
+      "tier": "T2_CLEAN_ARCHIVE",
+      "cold_hits": 1
+    },
+    {
+      "mid": 383693,
+      "name": "小返不说谎",
+      "tier": "T2_CLEAN_ARCHIVE",
+      "cold_hits": 0
+    },
+    {
+      "mid": 4842028,
+      "name": "神秘氪金女",
+      "tier": "T2_CLEAN_ARCHIVE",
+      "cold_hits": 0
+    },
+    {
+      "mid": 10115244,
+      "name": "闷骚鸵鸟",
+      "tier": "T2_CLEAN_ARCHIVE",
+      "cold_hits": 18
+    },
+    {
+      "mid": 10119428,
+      "name": "小片片说大片",
+      "tier": "T2_CLEAN_ARCHIVE",
+      "cold_hits": 2
+    },
+    {
+      "mid": 11435308,
+      "name": "wilson9526",
+      "tier": "T2_CLEAN_ARCHIVE",
+      "cold_hits": 11
+    },
+    {
+      "mid": 36516830,
+      "name": "海菜狸狸子",
+      "tier": "T2_CLEAN_ARCHIVE",
+      "cold_hits": 12
+    },
+    {
+      "mid": 39037505,
+      "name": "克洛泽夏",
+      "tier": "T2_CLEAN_ARCHIVE",
+      "cold_hits": 11
+    },
+    {
+      "mid": 94009831,
+      "name": "虚拟JK",
+      "tier": "T2_CLEAN_ARCHIVE",
+      "cold_hits": 0
+    },
+    {
+      "mid": 94251644,
+      "name": "流光Zzzz",
+      "tier": "T2_CLEAN_ARCHIVE",
+      "cold_hits": 0
+    },
+    {
+      "mid": 107585691,
+      "name": "云中青年凯",
+      "tier": "T2_CLEAN_ARCHIVE",
+      "cold_hits": 0
+    },
+    {
+      "mid": 224267770,
+      "name": "夏日幻听MCE",
+      "tier": "T2_CLEAN_ARCHIVE",
+      "cold_hits": 0
+    },
+    {
+      "mid": 266445582,
+      "name": "黑梦lst",
+      "tier": "T2_CLEAN_ARCHIVE",
+      "cold_hits": 1
+    },
+    {
+      "mid": 309015677,
+      "name": "烈火弹头",
+      "tier": "T2_CLEAN_ARCHIVE",
+      "cold_hits": 5
+    },
+    {
+      "mid": 327054718,
+      "name": "咸突魚刺丶",
+      "tier": "T2_CLEAN_ARCHIVE",
+      "cold_hits": 0
+    },
+    {
+      "mid": 472181930,
+      "name": "路少华",
+      "tier": "T2_CLEAN_ARCHIVE",
+      "cold_hits": 1
+    },
+    {
+      "mid": 478405594,
+      "name": "老菜枫讲动漫",
+      "tier": "T2_CLEAN_ARCHIVE",
+      "cold_hits": 1
+    },
+    {
+      "mid": 3493106225777289,
+      "name": "萤河动画",
+      "tier": "T2_CLEAN_ARCHIVE",
+      "cold_hits": 52
+    },
+    {
+      "mid": 3546658629486689,
+      "name": "甜甜講動漫",
+      "tier": "T2_CLEAN_ARCHIVE",
+      "cold_hits": 0
+    },
+    {
+      "mid": 3632310408710689,
+      "name": "智微喵",
+      "tier": "T2_CLEAN_ARCHIVE",
+      "cold_hits": 170
+    },
+    {
+      "mid": 5553,
+      "name": "失算的谋士",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 4
+    },
+    {
+      "mid": 141050,
+      "name": "水色恒久",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 3
+    },
+    {
+      "mid": 154510,
+      "name": "薄荷味の香肠",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 13
+    },
+    {
+      "mid": 520116,
+      "name": "枫叶逝去",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 17
+    },
+    {
+      "mid": 591305,
+      "name": "零食杀手61号",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 2
+    },
+    {
+      "mid": 802735,
+      "name": "起名费劲太郎",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 198
+    },
+    {
+      "mid": 856637,
+      "name": "戴拿盖被",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 39
+    },
+    {
+      "mid": 932157,
+      "name": "君问忧",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 29
+    },
+    {
+      "mid": 1675269,
+      "name": "这这不科学",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 186
+    },
+    {
+      "mid": 1834331,
+      "name": "Gintaku",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 63
+    },
+    {
+      "mid": 2026487,
+      "name": "ElalMOX",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 4
+    },
+    {
+      "mid": 2577612,
+      "name": "hungry小浩纸",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 102
+    },
+    {
+      "mid": 2972972,
+      "name": "Momoka柚月的日记簿",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 2
+    },
+    {
+      "mid": 3075687,
+      "name": "大象脑袋形状的雪丘",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 2
+    },
+    {
+      "mid": 4262884,
+      "name": "动漫花园",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 214
+    },
+    {
+      "mid": 5089070,
+      "name": "國語動漫",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 72
+    },
+    {
+      "mid": 5306996,
+      "name": "櫻花动漫",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 114
+    },
+    {
+      "mid": 5325689,
+      "name": "AllenSkywalker",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 17
+    },
+    {
+      "mid": 7336293,
+      "name": "有酒乐逍遥year",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 46
+    },
+    {
+      "mid": 7356188,
+      "name": "账号已注销",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 9
+    },
+    {
+      "mid": 7839356,
+      "name": "五十岚文琳",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 90
+    },
+    {
+      "mid": 8758763,
+      "name": "缺德的德鲁伊",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 1
+    },
+    {
+      "mid": 9082274,
+      "name": "懐かしいGAME",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 29
+    },
+    {
+      "mid": 9264823,
+      "name": "绯樱Kiro",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 0
+    },
+    {
+      "mid": 10046367,
+      "name": "百合补番",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 60
+    },
+    {
+      "mid": 13814130,
+      "name": "I-Giorni",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 0
+    },
+    {
+      "mid": 22814079,
+      "name": "呱秋楸",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 1
+    },
+    {
+      "mid": 33749193,
+      "name": "杰森JasonL",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 102
+    },
+    {
+      "mid": 48087898,
+      "name": "夜冥の心语",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 5
+    },
+    {
+      "mid": 51934344,
+      "name": "奶狗101",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 50
+    },
+    {
+      "mid": 68461618,
+      "name": "小飞熊886",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 19
+    },
+    {
+      "mid": 76847448,
+      "name": "雷月夜",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 2
+    },
+    {
+      "mid": 82679456,
+      "name": "明前奶姊",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 2
+    },
+    {
+      "mid": 104165835,
+      "name": "这就是天使吗",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 25
+    },
+    {
+      "mid": 104962877,
+      "name": "薛定谔的葉",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 88
+    },
+    {
+      "mid": 151988099,
+      "name": "江東百灵鸟",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 8
+    },
+    {
+      "mid": 154244413,
+      "name": "至臻动漫",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 152
+    },
+    {
+      "mid": 215195715,
+      "name": "兰斯补番",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 64
+    },
+    {
+      "mid": 246775411,
+      "name": "4K电影耐补王",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 36
+    },
+    {
+      "mid": 249895268,
+      "name": "咸鱼补番",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 107
+    },
+    {
+      "mid": 291277372,
+      "name": "青年小宇",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 0
+    },
+    {
+      "mid": 295329568,
+      "name": "补番吧上低音号",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 99
+    },
+    {
+      "mid": 324229378,
+      "name": "织夏雾月",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 8
+    },
+    {
+      "mid": 351479875,
+      "name": "人间椅子呜呜呜",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 149
+    },
+    {
+      "mid": 357695126,
+      "name": "HAF半个水果",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 1
+    },
+    {
+      "mid": 360046931,
+      "name": "11的游戏世界",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 0
+    },
+    {
+      "mid": 388309479,
+      "name": "J诺兰",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 49
+    },
+    {
+      "mid": 400112035,
+      "name": "花大叔Baymax",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 156
+    },
+    {
+      "mid": 442715778,
+      "name": "青の珊瑚礁",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 237
+    },
+    {
+      "mid": 443690180,
+      "name": "丸子小颖",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 5
+    },
+    {
+      "mid": 445754101,
+      "name": "流木咲夜",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 17
+    },
+    {
+      "mid": 452443118,
+      "name": "大爱补番",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 36
+    },
+    {
+      "mid": 489444199,
+      "name": "漫味小站",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 98
+    },
+    {
+      "mid": 514093321,
+      "name": "吾望吾生美如漫",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 58
+    },
+    {
+      "mid": 672720668,
+      "name": "唐沐昴i",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 2
+    },
+    {
+      "mid": 690151424,
+      "name": "KAYGEZ",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 54
+    },
+    {
+      "mid": 698136029,
+      "name": "梧爅",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 0
+    },
+    {
+      "mid": 1037002678,
+      "name": "SEVER_5",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 131
+    },
+    {
+      "mid": 1076732624,
+      "name": "米粒非",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 36
+    },
+    {
+      "mid": 1133458613,
+      "name": "十二禾泽",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 6
+    },
+    {
+      "mid": 1598667285,
+      "name": "动漫铥铥",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 113
+    },
+    {
+      "mid": 1714217226,
+      "name": "修复4K放映屋",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 28
+    },
+    {
+      "mid": 1929162792,
+      "name": "漫研畫語",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 11
+    },
+    {
+      "mid": 1941479251,
+      "name": "音乐漫游",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 4
+    },
+    {
+      "mid": 2040133691,
+      "name": "杰森机甲J",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 108
+    },
+    {
+      "mid": 3461577619540482,
+      "name": "瑠璃の地球",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 198
+    },
+    {
+      "mid": 3493083775764733,
+      "name": "五条叔Doraemon",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 68
+    },
+    {
+      "mid": 3493112693394137,
+      "name": "晓月の诗",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 11
+    },
+    {
+      "mid": 3493144039524891,
+      "name": "爱吃香菜的太子",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 19
+    },
+    {
+      "mid": 3546557685172790,
+      "name": "樱花动漫4K",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 25
+    },
+    {
+      "mid": 3546569362114879,
+      "name": "小三郎影视基地",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 185
+    },
+    {
+      "mid": 3546697827354943,
+      "name": "小奏Zero",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 3
+    },
+    {
+      "mid": 3546701698697602,
+      "name": "浅倉映画放送駅",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 0
+    },
+    {
+      "mid": 3546705326770310,
+      "name": "晓月の凪",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 10
+    },
+    {
+      "mid": 3546734496057638,
+      "name": "赚钱嘛_不磕碜",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 103
+    },
+    {
+      "mid": 3546755427731490,
+      "name": "青年中宇",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 2
+    },
+    {
+      "mid": 3546768887253334,
+      "name": "红の甜豌豆",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 183
+    },
+    {
+      "mid": 3546873931499660,
+      "name": "伊布补番",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 237
+    },
+    {
+      "mid": 3546876735392580,
+      "name": "前尘得留声机",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 8
+    },
+    {
+      "mid": 3546898919066282,
+      "name": "里脊肉5869",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 76
+    },
+    {
+      "mid": 3546908528216612,
+      "name": "修复4K放映厅",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 64
+    },
+    {
+      "mid": 3546923682236847,
+      "name": "杉崎键补番ss",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 8
+    },
+    {
+      "mid": 3546927675214283,
+      "name": "修复40K放映厅",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 48
+    },
+    {
+      "mid": 3546928811870495,
+      "name": "4K超清影视馆",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 6
+    },
+    {
+      "mid": 3546943888296350,
+      "name": "晓月の梦",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 19
+    },
+    {
+      "mid": 3546945503103088,
+      "name": "鈊永恒",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 31
+    },
+    {
+      "mid": 3546957240862932,
+      "name": "小柔追番",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 45
+    },
+    {
+      "mid": 3546960197847055,
+      "name": "4K修复补番王",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 68
+    },
+    {
+      "mid": 3691000857889487,
+      "name": "栖玖大坏蛋",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 98
+    },
+    {
+      "mid": 3691005809264666,
+      "name": "经典4K放映室",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 27
+    },
+    {
+      "mid": 3706930719623582,
+      "name": "4K修复播放室",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 82
+    },
+    {
+      "mid": 3706931902417402,
+      "name": "夏の扉",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 148
+    },
+    {
+      "mid": 3706989454559414,
+      "name": "芙莉莲的追番日记",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 10
+    },
+    {
+      "mid": 3707032920131846,
+      "name": "财运正派送",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 99
+    },
+    {
+      "mid": 3707036262992236,
+      "name": "追番便利店",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 31
+    },
+    {
+      "mid": 3747565942081585,
+      "name": "猴爪补番",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 94
+    },
+    {
+      "mid": 3747587314157601,
+      "name": "喵喵4K窝",
+      "tier": "T3_STRUCTURED_REUPLOAD",
+      "cold_hits": 6
+    },
+    {
+      "mid": 3951826,
+      "name": "祜生",
+      "tier": "T4_ENCRYPTED_ANIME",
+      "cold_hits": 53
+    },
+    {
+      "mid": 28700870,
+      "name": "しょせん俺はcowardだ",
+      "tier": "T4_ENCRYPTED_ANIME",
+      "cold_hits": 0
+    },
+    {
+      "mid": 90954858,
+      "name": "星野ひさくら",
+      "tier": "T4_ENCRYPTED_ANIME",
+      "cold_hits": 1
+    },
+    {
+      "mid": 97705460,
+      "name": "中配影视疯",
+      "tier": "T4_ENCRYPTED_ANIME",
+      "cold_hits": 0
+    },
+    {
+      "mid": 405966628,
+      "name": "吟风笑落花",
+      "tier": "T4_ENCRYPTED_ANIME",
+      "cold_hits": 19
+    },
+    {
+      "mid": 430963347,
+      "name": "世一狙夏乌拉",
+      "tier": "T4_ENCRYPTED_ANIME",
+      "cold_hits": 9
+    },
+    {
+      "mid": 525388760,
+      "name": "视觉变速器",
+      "tier": "T4_ENCRYPTED_ANIME",
+      "cold_hits": 0
+    },
+    {
+      "mid": 1037075480,
+      "name": "先天动漫圣体",
+      "tier": "T4_ENCRYPTED_ANIME",
+      "cold_hits": 11
+    },
+    {
+      "mid": 1125868263,
+      "name": "干饭人胃口好",
+      "tier": "T4_ENCRYPTED_ANIME",
+      "cold_hits": 33
+    },
+    {
+      "mid": 1523081923,
+      "name": "哆啦百宝动漫库",
+      "tier": "T4_ENCRYPTED_ANIME",
+      "cold_hits": 16
+    },
+    {
+      "mid": 1735690781,
+      "name": "哆啦4K影视库",
+      "tier": "T4_ENCRYPTED_ANIME",
+      "cold_hits": 21
+    },
+    {
+      "mid": 1884470427,
+      "name": "反叛的鲁陆修",
+      "tier": "T4_ENCRYPTED_ANIME",
+      "cold_hits": 7
+    },
+    {
+      "mid": 2124115657,
+      "name": "鸭舌帽动漫",
+      "tier": "T4_ENCRYPTED_ANIME",
+      "cold_hits": 37
+    },
+    {
+      "mid": 3461574689819302,
+      "name": "cici补番",
+      "tier": "T4_ENCRYPTED_ANIME",
+      "cold_hits": 4
+    },
+    {
+      "mid": 3546745571117249,
+      "name": "冷言轻语",
+      "tier": "T4_ENCRYPTED_ANIME",
+      "cold_hits": 13
+    },
+    {
+      "mid": 3546779823900974,
+      "name": "修复4K放映员",
+      "tier": "T4_ENCRYPTED_ANIME",
+      "cold_hits": 56
+    },
+    {
+      "mid": 3546876657797728,
+      "name": "Momo萝",
+      "tier": "T4_ENCRYPTED_ANIME",
+      "cold_hits": 0
+    },
+    {
+      "mid": 3546974273931323,
+      "name": "千恋万花安卓直装",
+      "tier": "T4_ENCRYPTED_ANIME",
+      "cold_hits": 0
+    },
+    {
+      "mid": 3632313613159035,
+      "name": "4K超清放映",
+      "tier": "T4_ENCRYPTED_ANIME",
+      "cold_hits": 9
+    },
+    {
+      "mid": 3691012792781057,
+      "name": "纯爱补番",
+      "tier": "T4_ENCRYPTED_ANIME",
+      "cold_hits": 69
+    },
+    {
+      "mid": 3706945156418244,
+      "name": "牛川丰3M",
+      "tier": "T4_ENCRYPTED_ANIME",
+      "cold_hits": 17
+    },
+    {
+      "mid": 3706945842186335,
+      "name": "超时空补番",
+      "tier": "T4_ENCRYPTED_ANIME",
+      "cold_hits": 12
+    },
+    {
+      "mid": 3707011063613812,
+      "name": "艾尔法莉亚追番",
+      "tier": "T4_ENCRYPTED_ANIME",
+      "cold_hits": 8
+    },
+    {
+      "mid": 3707029281573807,
+      "name": "星星點燈照亮我",
+      "tier": "T4_ENCRYPTED_ANIME",
+      "cold_hits": 0
+    }
+  ]
+}

@@ -139,6 +139,14 @@ def _build_git_env(
     return env
 
 
+def _safe_stdout(text: str) -> None:
+    try:
+        sys.stdout.write(text)
+        sys.stdout.flush()
+    except OSError:
+        pass
+
+
 def _run_cmd(
     cmd: list[str],
     *,
@@ -149,8 +157,7 @@ def _run_cmd(
 ) -> int:
     ts = _dt.datetime.now().strftime("%H:%M:%S")
     header = f"[{ts}] $ {' '.join(cmd)}\n"
-    sys.stdout.write(header)
-    sys.stdout.flush()
+    _safe_stdout(header)
     log_fh.write(header)
     log_fh.flush()
 
@@ -167,15 +174,14 @@ def _run_cmd(
     assert proc.stdout is not None
     try:
         for line in proc.stdout:
-            sys.stdout.write(line)
-            sys.stdout.flush()
+            _safe_stdout(line)
             log_fh.write(line)
             log_fh.flush()
         return int(proc.wait(timeout=timeout))
     except subprocess.TimeoutExpired:
         proc.kill()
         msg = f"[ERROR] Command timed out after {timeout}s\n"
-        sys.stdout.write(msg)
+        _safe_stdout(msg)
         log_fh.write(msg)
         return 124
 
@@ -260,8 +266,7 @@ def main(argv: list[str] | None = None) -> int:
         with open(log_path, "w", encoding="utf-8") as log_fh:
             def log(msg: str) -> None:
                 line = f"[{_dt.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] {msg}\n"
-                sys.stdout.write(line)
-                sys.stdout.flush()
+                _safe_stdout(line)
                 log_fh.write(line)
                 log_fh.flush()
 

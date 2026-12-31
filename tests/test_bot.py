@@ -1175,6 +1175,190 @@ class TestStoreVerifierCompileAndE2E(unittest.TestCase):
             self.assertFalse(bad_dm)
             self.assertTrue(any(v.startswith("speed_altered:") for v in vetos2))
 
+    def test_bili_self_healing_watermarks_and_health_watchdog(self) -> None:
+        from anime_index_bot.web_sync import (
+            BangumiDataIndex,
+            compute_adaptive_pgc_pages,
+            load_sync_state,
+            save_sync_state,
+            sync_bilibili_incremental,
+        )
+
+        # Import ops/health_check.py directly
+        ops_dir = str(Path(__file__).resolve().parent.parent / "ops")
+        if ops_dir not in sys.path:
+            sys.path.insert(0, ops_dir)
+        import health_check as hc
+
+        # 1. Adaptive PGC page scaling on multi-day outages
+        t_now = 1_800_000_000
+        self.assertEqual(compute_adaptive_pgc_pages(12, t_now - 86400, t_now), 12)
+        self.assertEqual(compute_adaptive_pgc_pages(12, t_now - 15 * 86400, t_now), 34)
+        self.assertEqual(compute_adaptive_pgc_pages(12, t_now - 90 * 86400, t_now), 60)
+
+        # 2. Multi-page UP catch-up across a 15-day outage (video pushed to Page 2!) + mid-run 412 safety
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            mdir = root / "manifest"
+            (mdir / "shards").mkdir(parents=True)
+            (mdir / "sources").mkdir(parents=True)
+            ups_file = mdir / "sources" / "bili_ups.json"
+            ups_file.write_text(
+                json.dumps(
+                    {
+                        "version": 1,
+                        "ups": [
+                            {"mid": 1001, "name": "HighVolUP", "tier": "T3_STRUCTURED_REUPLOAD"},
+                            {"mid": 2002, "name": "SecondUP", "tier": "T2_CLEAN_ARCHIVE"},
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            state_file = root / "state.json"
+            wm_before = t_now - 15 * 86400
+            save_sync_state(
+                state_file,
+                {
+                    "version": 1,
+                    "bili_pgc_last_ok_ts": wm_before,
+                    "up_watermarks": {"1001": wm_before, "2002": wm_before + 10},
+                },
+            )
+
+            cat_items = [
+                CatalogItem(
+                    id="bgm:400602",
+                    bgm_id=400602,
+                    title="葬送的芙莉莲",
+                    orig="葬送のフリーレン",
+                    platform="TV",
+                    year=2023,
+                    date="2023-09-29",
+                ),
+            ]
+            empty_bd = BangumiDataIndex({}, {}, {}, {})
+
+            class _FakeBili:
+                def __init__(self, *, trip_on_mid: int | None = None) -> None:
+                    self.http_calls = 0
+                    self.breaker_tripped = False
+                    self.breaker_reason = ""
+                    self.trip_on_mid = trip_on_mid
+                    self.scanned_order: list[int] = []
+                    self.space_pages_fetched: list[tuple[int, int]] = []
+
+                def init_nav(self) -> bool:
+                    self.http_calls += 1
+                    return True
+
+                def pgc_index_page(self, **kwargs: object) -> dict:
+                    self.http_calls += 1
+                    return {"list": [], "has_next": False}
+
+                def space_videos_page(self, mid: int, *, page: int = 1, ps: int = 30) -> list[dict]:
+                    self.http_calls += 1
+                    if page == 1:
+                        self.scanned_order.append(mid)
+                    self.space_pages_fetched.append((mid, page))
+                    if self.trip_on_mid == mid:
+                        self.breaker_tripped = True
+                        self.breaker_reason = "HTTP 412"
+                        return []
+                    if mid == 1001 and page == 1:
+                        # 30 non-matching newer videos uploaded during outage (all > wm_before)
+                        return [
+                            {"bvid": f"BV1noise00{i:02d}", "title": f"无关日常合集 {i}", "length": "25:00", "created": t_now - i * 100}
+                            for i in range(30)
+                        ]
+                    if mid == 1001 and page == 2:
+                        # Target anime pushed to Page 2 during outage, followed by an old video <= wm_before!
+                        return [
+                            {"bvid": "BV1frieren99", "title": "葬送的芙莉莲 全28话合集", "length": "420:00", "created": wm_before + 500},
+                            {"bvid": "BV1old000001", "title": "葬送的芙莉莲 旧档", "length": "420:00", "created": wm_before - 100},
+                        ]
+                    return []
+
+                def video_view(self, bvid: str) -> dict:
+                    self.http_calls += 1
+                    return {
+                        "owner": {"name": "HighVolUP"},
+                        "pages": [
+                            {"page": 1, "cid": 111, "duration": 1440, "part": "EP01"},
+                            {"page": 2, "cid": 112, "duration": 1440, "part": "EP02"},
+                        ],
+                    }
+
+                def danmaku_xml(self, cid: int) -> bytes:
+                    return "<i><d>好看</d></i>".encode("utf-8")
+
+            # Run 1: UP 1001 catches up across Page 1 -> Page 2; UP 2002 trips 412!
+            fake1 = _FakeBili(trip_on_mid=2002)
+            by_item, st1 = sync_bilibili_incremental(
+                mdir,
+                cat_items,
+                ups_file=ups_file,
+                state_file=state_file,
+                pgc_pages=12,
+                max_catchup_pages=6,
+                today=_dt.date(2026, 12, 31),
+                now_ts=t_now,
+                bili_client=fake1,
+                bangumi_data=empty_bd,
+            )
+            self.assertEqual(st1["pgc_pages_used"], 34)  # auto-scaled for 15-day gap!
+            self.assertIn("bgm:400602", by_item)  # caught video on Page 2!
+            self.assertEqual(st1["catchup_extra_pages"], 1)
+            self.assertTrue(st1["breaker_tripped"])
+            self.assertEqual(st1["ups_completed"], 1)
+            saved1 = load_sync_state(state_file)
+            self.assertEqual(saved1["up_watermarks"]["1001"], t_now)  # advanced cleanly
+            self.assertEqual(saved1["up_watermarks"]["2002"], wm_before + 10)  # preserved!
+
+            # Run 2 (next day after 412 clears): UP 2002 MUST run FIRST (starvation-free!), UP 1001 early-stops on Page 1!
+            fake2 = _FakeBili(trip_on_mid=None)
+            _, st2 = sync_bilibili_incremental(
+                mdir,
+                cat_items,
+                ups_file=ups_file,
+                state_file=state_file,
+                pgc_pages=12,
+                max_catchup_pages=6,
+                today=_dt.date(2026, 12, 31),
+                now_ts=t_now + 3600,
+                bili_client=fake2,
+                bangumi_data=empty_bd,
+            )
+            self.assertEqual(fake2.scanned_order, [2002, 1001])  # interrupted UP runs first!
+            self.assertEqual(st2["catchup_extra_pages"], 0)  # UP 1001 stopped on Page 1!
+            self.assertEqual(st2["ups_completed"], 2)
+
+        # 3. Health watchdog evaluations (stale offline, auth_expired, streak threshold, recovery)
+        now_dt = _dt.datetime(2026, 12, 31, 12, 0, tzinfo=_dt.timezone.utc)
+        healthy = {
+            "updated_at_utc": "2026-12-31T08:00:00Z",
+            "overall_status": "ok",
+            "bili": {"status": "ok", "is_login": True, "consecutive_fails": 0},
+            "sukebei": {"status": "ok", "consecutive_fails": 0, "health_detail": "HTTP 200"},
+        }
+        self.assertEqual(hc.evaluate_oldpc_health(healthy, now_utc=now_dt), [])
+
+        # Single transient sukebei blip should NOT trigger noisy alert
+        transient = {**healthy, "sukebei": {"status": "proxy_unhealthy", "consecutive_fails": 1, "health_detail": "EOF"}}
+        self.assertEqual(hc.evaluate_oldpc_health(transient, now_utc=now_dt), [])
+
+        # Expired cookie + 72h offline + 2x sukebei fail + failed YT workflow -> all 4 alerts fire!
+        degraded = {
+            "updated_at_utc": "2026-12-28T10:00:00Z",
+            "overall_status": "degraded",
+            "bili": {"status": "auth_expired", "is_login": False, "consecutive_fails": 1},
+            "sukebei": {"status": "proxy_unhealthy", "consecutive_fails": 2, "health_detail": "EOF"},
+        }
+        al = hc.evaluate_oldpc_health(degraded, now_utc=now_dt)
+        al.extend(hc.evaluate_workflow_runs({"sync-youtube.yml": {"conclusion": "failure", "html_url": "https://example/run/1"}}))
+        codes = {a.code for a in al}
+        self.assertEqual(codes, {"oldpc_offline", "bili_auth_expired", "sukebei_proxy_unhealthy", "workflow_failed:sync-youtube.yml"})
+
 
 if __name__ == "__main__":
     unittest.main()

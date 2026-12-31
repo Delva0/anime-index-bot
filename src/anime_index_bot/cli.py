@@ -132,6 +132,7 @@ def _cmd_sync_bilibili(args: argparse.Namespace) -> int:
     catalog = load_catalog(cat_path)
     cred_p = Path(args.cred_path) if args.cred_path else None
     ups_p = Path(args.ups_file) if args.ups_file else None
+    state_p = Path(args.state_file) if args.state_file else None
     tiers = tuple(t.strip() for t in str(args.tiers or "").split(",") if t.strip())
     proxy_bd = resolve_proxy_url(args.bangumi_data_proxy) if args.bangumi_data_proxy else None
 
@@ -140,12 +141,18 @@ def _cmd_sync_bilibili(args: argparse.Namespace) -> int:
         catalog,
         cred_path=cred_p,
         ups_file=ups_p,
+        state_file=state_p,
         tiers=tiers or ("T1_OFFICIAL", "T2_CLEAN_ARCHIVE", "T3_STRUCTURED_REUPLOAD"),
-        pgc_pages=int(args.pgc_pages or 0),
+        pgc_pages=int(args.pgc_pages),
         max_ups=int(args.max_ups or 0),
         up_pages=int(args.up_pages or 1),
+        max_catchup_pages=int(args.max_catchup_pages or 6),
         proxy_for_bangumi_data=proxy_bd,
     )
+    if args.stats_json:
+        sp = Path(args.stats_json)
+        sp.parent.mkdir(parents=True, exist_ok=True)
+        sp.write_text(json.dumps(stats, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     if not stats["is_login"]:
         print(
             "[sync-bilibili] WARN: Bilibili credential missing or expired (isLogin=False); "
@@ -160,8 +167,10 @@ def _cmd_sync_bilibili(args: argparse.Namespace) -> int:
             flush=True,
         )
     print(
-        f"[sync-bilibili] login={stats['is_login']} pgc_scanned={stats['pgc_scanned']} pgc_new={stats['pgc_matched']} "
-        f"ups={stats['ups_scanned']} up_seen={stats['up_videos_seen']} up_new={stats['up_videos_verified']} "
+        f"[sync-bilibili] login={stats['is_login']} pgc_pages={stats['pgc_pages_used']} "
+        f"pgc_scanned={stats['pgc_scanned']} pgc_new={stats['pgc_matched']} "
+        f"ups={stats['ups_completed']}/{stats['ups_total']} extra_pages={stats['catchup_extra_pages']} "
+        f"up_seen={stats['up_videos_seen']} up_new={stats['up_videos_verified']} "
         f"dm_veto={stats['up_videos_rejected_dm']} items={stats['items_updated']} http_calls={stats['http_calls']}",
         flush=True,
     )
@@ -537,9 +546,12 @@ def build_parser() -> argparse.ArgumentParser:
     pb.add_argument("--cred-path", default=None, help="Bilibili credential.json path (default: ~/.bilibili-cli/credential.json)")
     pb.add_argument("--ups-file", default=None, help="Curated Bili UPs JSON (default: <manifest-dir>/sources/bili_ups.json)")
     pb.add_argument("--tiers", default="T1_OFFICIAL,T2_CLEAN_ARCHIVE,T3_STRUCTURED_REUPLOAD", help="Comma-separated UP tiers to scan")
-    pb.add_argument("--pgc-pages", type=int, default=0, help="Max PGC index pages per type (0 = full scan)")
+    pb.add_argument("--pgc-pages", type=int, default=12, help="Base PGC index pages per type (default: 12; auto-scales on outages; 0 = full)")
     pb.add_argument("--max-ups", type=int, default=0, help="Optional cap on UPs scanned (0 = all)")
-    pb.add_argument("--up-pages", type=int, default=1, help="Pages per UP space (default: 1 = latest 30 videos)")
+    pb.add_argument("--up-pages", type=int, default=1, help="Base pages per UP space on initial run (default: 1)")
+    pb.add_argument("--max-catchup-pages", type=int, default=6, help="Max adaptive catch-up pages per UP when recovering from outage/expired cookie (default: 6 = 180 videos)")
+    pb.add_argument("--state-file", default=None, help="Persistent JSON watermark file for self-healing outage catch-up")
+    pb.add_argument("--stats-json", default=None, help="Optional path to write structured JSON telemetry stats")
     pb.add_argument("--bangumi-data-proxy", default=None, help="Optional proxy ONLY for fetching bangumi-data JSON (Bilibili itself ALWAYS stays direct)")
     pb.add_argument("--out-web-json", default=None, help="Write delta JSON instead of modifying manifest/shards directly")
     pb.set_defaults(func=_cmd_sync_bilibili)

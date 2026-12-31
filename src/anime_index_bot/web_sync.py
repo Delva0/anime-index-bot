@@ -19,6 +19,7 @@ import json
 import os
 import random
 import re
+import tempfile
 import time
 import urllib.parse
 import xml.etree.ElementTree as ET
@@ -890,8 +891,9 @@ class _BiliDirectClient:
         pagesize: int = 30,
         season_status: int = -1,
         style_id: int = -1,
+        pace_interval: float = 0.45,
     ) -> dict[str, Any]:
-        self._pace("pgc", 0.45, 0.15)
+        self._pace("pgc", pace_interval, 0.15)
         params: dict[str, Any] = {
             "season_type": season_type,
             "area": area,
@@ -964,38 +966,111 @@ class _BiliDirectClient:
             return b""
 
 
+def load_sync_state(path: Path | None) -> dict[str, Any]:
+    """Load persisted sync watermarks & health state (returns empty default if missing/corrupt)."""
+    if path is None or not path.is_file():
+        return {"version": 1, "up_watermarks": {}}
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            raw.setdefault("version", 1)
+            if not isinstance(raw.get("up_watermarks"), dict):
+                raw["up_watermarks"] = {}
+            return raw
+    except Exception:
+        pass
+    return {"version": 1, "up_watermarks": {}}
+
+
+def save_sync_state(path: Path | None, state: dict[str, Any]) -> None:
+    """Atomically write sync state JSON so sudden power loss never corrupts watermarks."""
+    if path is None:
+        return
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".state_", suffix=".tmp", dir=str(p.parent))
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    try:
+        tmp_path.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp_path, p)
+    finally:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+
+
+def compute_adaptive_pgc_pages(base_pages: int, last_ok_ts: int | None, now_ts: int) -> int:
+    """Scale Bilibili PGC index page window automatically after multi-day outages."""
+    if base_pages <= 0:
+        return 0
+    if not last_ok_ts or last_ok_ts <= 0:
+        return base_pages
+    gap_days = max(0.0, (now_ts - int(last_ok_ts)) / 86400.0)
+    if gap_days <= 3.0:
+        return base_pages
+    return min(60, base_pages + int(gap_days * 1.5))
+
+
 def sync_bilibili_incremental(
     manifest_dir: Path,
     catalog: list[CatalogItem],
     *,
     cred_path: Path | None = None,
     ups_file: Path | None = None,
+    state_file: Path | None = None,
     tiers: tuple[str, ...] = ("T1_OFFICIAL", "T2_CLEAN_ARCHIVE", "T3_STRUCTURED_REUPLOAD"),
-    pgc_pages: int = 0,
+    pgc_pages: int = 12,
     max_ups: int = 0,
     up_pages: int = 1,
+    max_catchup_pages: int = 6,
     proxy_for_bangumi_data: str | None = None,
     today: _dt.date | None = None,
+    now_ts: int | None = None,
+    bili_client: Any | None = None,
+    bangumi_data: BangumiDataIndex | None = None,
 ) -> tuple[dict[str, list[dict[str, Any]]], dict[str, Any]]:
-    """Direct domestic-IP incremental Bilibili PGC + curated T1-T3 UP space sync."""
+    """Direct domestic-IP incremental Bilibili PGC + self-healing watermark UP space sync."""
     mdir = Path(manifest_dir)
     ref_today = today or _dt.date.today()
     today_iso = ref_today.isoformat()
+    ref_now_ts = int(now_ts if now_ts is not None else time.time())
 
-    bd = fetch_bangumi_data(proxy_url=proxy_for_bangumi_data, trust_env=bool(proxy_for_bangumi_data))
+    state = load_sync_state(state_file)
+    up_watermarks: dict[str, int] = {
+        str(k): int(v) for k, v in (state.get("up_watermarks") or {}).items() if str(v).isdigit()
+    }
+
+    bd = bangumi_data if bangumi_data is not None else fetch_bangumi_data(
+        proxy_url=proxy_for_bangumi_data,
+        trust_env=bool(proxy_for_bangumi_data),
+    )
     matcher = WebTitleCatalog(catalog, extra_aliases_by_bgm=bd.extra_aliases_by_bgm, today=ref_today)
     existing_web = _existing_web_index(mdir)
 
-    bili = _BiliDirectClient(cred_path=cred_path)
+    bili = bili_client if bili_client is not None else _BiliDirectClient(cred_path=cred_path)
+    owns_client = bili_client is None
+
+    eff_pgc_pages = compute_adaptive_pgc_pages(pgc_pages, state.get("bili_pgc_last_ok_ts"), ref_now_ts)
+    pgc_pace = 0.60 if (pgc_pages > 0 and eff_pgc_pages > pgc_pages) else 0.45
+
     stats: dict[str, Any] = {
         "is_login": False,
+        "pgc_pages_used": eff_pgc_pages,
+        "pgc_completed": False,
         "pgc_scanned": 0,
         "pgc_matched": 0,
+        "ups_total": 0,
         "ups_scanned": 0,
+        "ups_completed": 0,
         "up_videos_seen": 0,
         "up_videos_skipped_known": 0,
         "up_videos_verified": 0,
         "up_videos_rejected_dm": 0,
+        "catchup_extra_pages": 0,
+        "up_watermarks_updated": 0,
         "items_updated": 0,
         "http_calls": 0,
         "breaker_tripped": False,
@@ -1008,15 +1083,25 @@ def sync_bilibili_incremental(
         stats["is_login"] = is_login
 
         # -----------------------------------------------------------------
-        # Part A: Official Bilibili JP PGC Index (anime + anime movies)
+        # Part A: Official Bilibili JP PGC Index (adaptive outage catch-up)
         # -----------------------------------------------------------------
         specs = [(1, -1), (2, 10059)]
         free_ss: set[int] = set()
-        page_cap = pgc_pages if pgc_pages > 0 else 180
+        page_cap = eff_pgc_pages if eff_pgc_pages > 0 else 180
 
         for stype, sty in specs:
+            if bili.breaker_tripped:
+                break
             for page in range(1, page_cap + 1):
-                d = bili.pgc_index_page(season_type=stype, area=2, page=page, pagesize=30, season_status=1, style_id=sty)
+                d = bili.pgc_index_page(
+                    season_type=stype,
+                    area=2,
+                    page=page,
+                    pagesize=30,
+                    season_status=1,
+                    style_id=sty,
+                    pace_interval=pgc_pace,
+                )
                 lst = d.get("list") or []
                 for it in lst:
                     if it.get("season_id"):
@@ -1029,7 +1114,15 @@ def sync_bilibili_incremental(
             if bili.breaker_tripped:
                 break
             for page in range(1, page_cap + 1):
-                d = bili.pgc_index_page(season_type=stype, area=2, page=page, pagesize=30, season_status=-1, style_id=sty)
+                d = bili.pgc_index_page(
+                    season_type=stype,
+                    area=2,
+                    page=page,
+                    pagesize=30,
+                    season_status=-1,
+                    style_id=sty,
+                    pace_interval=pgc_pace,
+                )
                 lst = d.get("list") or []
                 for it in lst:
                     ss = int(it.get("season_id") or 0)
@@ -1103,15 +1196,22 @@ def sync_bilibili_incremental(
                 if not d.get("has_next") or not lst or bili.breaker_tripped:
                     break
 
+        if not bili.breaker_tripped:
+            stats["pgc_completed"] = True
+            state["bili_pgc_last_ok_ts"] = ref_now_ts
+
         # -----------------------------------------------------------------
-        # Part B: Curated T1-T3 Bilibili Anime UP Spaces (Page 1 incremental)
+        # Part B: Curated T1-T3 UP Spaces (per-UP watermark catch-up + starvation-free order)
         # -----------------------------------------------------------------
         if is_login and not bili.breaker_tripped:
             up_path = ups_file or (mdir / "sources" / "bili_ups.json")
             want_tiers = set(tiers)
             ups = [u for u in _load_json_list(up_path, "ups") if str(u.get("tier") or "") in want_tiers]
+            # Starvation-free ordering: oldest / never-synced / interrupted UPs ALWAYS run first!
+            ups.sort(key=lambda u: (up_watermarks.get(str(int(u.get("mid") or 0)), 0), int(u.get("mid") or 0)))
             if max_ups > 0:
                 ups = ups[:max_ups]
+            stats["ups_total"] = len(ups)
 
             tier_short = {
                 "T1_OFFICIAL": "T1",
@@ -1119,7 +1219,7 @@ def sync_bilibili_incremental(
                 "T3_STRUCTURED_REUPLOAD": "T3",
                 "T4_ENCRYPTED_ANIME": "T4",
             }
-            for up in ups:
+            for idx_up, up in enumerate(ups, 1):
                 if bili.breaker_tripped:
                     break
                 mid = int(up.get("mid") or 0)
@@ -1128,11 +1228,34 @@ def sync_bilibili_incremental(
                 if not mid:
                     continue
                 stats["ups_scanned"] += 1
-                for pg in range(1, max(1, up_pages) + 1):
+
+                mid_key = str(mid)
+                prev_wm = up_watermarks.get(mid_key)
+                # When a watermark exists, allow adaptive pagination up to max_catchup_pages
+                # until we cross `created <= prev_wm` (auto-recovers multi-week outages / expired cookies!).
+                page_limit = max(up_pages, max_catchup_pages) if prev_wm is not None else max(1, up_pages)
+                max_created_seen = prev_wm or 0
+                reached_watermark = False
+                up_completed = True
+
+                for pg in range(1, page_limit + 1):
                     vlist = bili.space_videos_page(mid, page=pg, ps=30)
-                    if not vlist or bili.breaker_tripped:
+                    if bili.breaker_tripped:
+                        up_completed = False
                         break
+                    if not vlist:
+                        break
+                    if pg > 1:
+                        stats["catchup_extra_pages"] += 1
+
                     for v in vlist:
+                        v_created = int(v.get("created") or 0)
+                        if v_created > max_created_seen:
+                            max_created_seen = v_created
+                        if prev_wm is not None and v_created > 0 and v_created <= prev_wm:
+                            reached_watermark = True
+                            break
+
                         stats["up_videos_seen"] += 1
                         bvid = str(v.get("bvid") or "").strip()
                         vtitle = str(v.get("title") or "").strip()
@@ -1151,9 +1274,11 @@ def sync_bilibili_incremental(
                         if vdur < min_dur:
                             continue
 
-                        # Fetch view metadata to inspect exact multi-P episodes & cid for danmaku audit
                         vinfo = bili.video_view(bvid)
-                        if not vinfo or bili.breaker_tripped:
+                        if bili.breaker_tripped:
+                            up_completed = False
+                            break
+                        if not vinfo:
                             continue
                         pages = vinfo.get("pages") or []
                         valid_segs: list[list[Any]] = []
@@ -1173,12 +1298,10 @@ def sync_bilibili_incremental(
 
                         if not valid_segs:
                             continue
-                        # Strict full-work gate: for regular TV, require >= 2 valid parts OR >= 3600s compilation
                         total_valid_dur = sum(seg[1][0][1] for seg in valid_segs)
                         if ws.item.platform == "TV" and not ws.is_short_ep and len(valid_segs) < 2 and total_valid_dur < 3600:
                             continue
 
-                        # Crowd danmaku minefield veto (static CDN, 0 WAF risk)
                         if first_cid:
                             dm_ok, _ = audit_danmaku_xml(bili.danmaku_xml(first_cid))
                             if not dm_ok:
@@ -1208,11 +1331,31 @@ def sync_bilibili_incremental(
                         })
                         existing_web[("bilibili", skey)] = {"eps": [len(valid_segs), len(valid_segs)], "access_tier": "free_public"}
                         stats["up_videos_verified"] += 1
+
+                    if not up_completed or reached_watermark or len(vlist) < 30:
+                        break
+
+                if up_completed:
+                    stats["ups_completed"] += 1
+                    new_wm = max_created_seen if max_created_seen > 0 else ref_now_ts
+                    if up_watermarks.get(mid_key) != new_wm:
+                        up_watermarks[mid_key] = new_wm
+                        stats["up_watermarks_updated"] += 1
+                    # Checkpoint state every 10 UPs to survive sudden power loss cleanly
+                    if state_file is not None and (idx_up % 10 == 0):
+                        state["up_watermarks"] = up_watermarks
+                        save_sync_state(state_file, state)
+
+            if not bili.breaker_tripped and stats["ups_completed"] == stats["ups_total"]:
+                state["bili_up_last_ok_ts"] = ref_now_ts
     finally:
         stats["http_calls"] = bili.http_calls
         stats["breaker_tripped"] = bili.breaker_tripped
         stats["breaker_reason"] = bili.breaker_reason
         stats["items_updated"] = len(by_item)
-        bili.close()
+        state["up_watermarks"] = up_watermarks
+        save_sync_state(state_file, state)
+        if owns_client:
+            bili.close()
 
     return dict(by_item), stats

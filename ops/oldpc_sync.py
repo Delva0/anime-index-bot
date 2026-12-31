@@ -1,14 +1,16 @@
 """Self-healing unattended runner for `old-win10` (domestic residential IP + local proxy).
 
-Handles ONLY what GitHub Actions cloud runners cannot reliably reach:
-  1. Bilibili incremental sync (PGC index + curated T1-T3 UP spaces) over direct domestic IP (`trust_env=False`)
-  2. Sukebei NSFW incremental sync over local proxy (`http://127.0.0.1:10808`) when proxy route is healthy
-  3. Conflict-free monotonic replay & `git push` to `Delva0/anime-index-bot` over an embedded local
-     ephemeral TCP -> HTTP CONNECT tunnel to `ssh.github.com:443` (using MinGit OpenSSH + Deploy Key,
-     avoiding Win32-OpenSSH ProxyCommand pipe hangs on Win10 1607).
-
-Safe against occasional power-offs (paired with Windows Task Scheduler `StartWhenAvailable=True`),
-non-Unicode `cp932` locale (`PYTHONUTF8=1`), and push races with GitHub Actions.
+Production-grade closed-loop automation:
+  1. Bilibili direct domestic-IP sync (`trust_env=False`) with persistent per-UP `created`
+     watermarks & adaptive outage catch-up (`state.json` -> auto-paginates up to 6 pages/UP
+     and scales PGC pages after power-offs, 412 cooldowns, or expired cookies).
+  2. Sukebei NSFW incremental sync over local proxy (`http://127.0.0.1:10808`, 2-year rolling
+     window with automatic proxy health gate so broken routes never block Bilibili).
+  3. Conflict-free monotonic replay & `git push` over an embedded local ephemeral TCP ->
+     HTTP CONNECT tunnel to `ssh.github.com:443` (MinGit OpenSSH + write-scoped Deploy Key).
+  4. Full observability: publishes zero-secret telemetry to `manifest/health/oldpc_status.json`
+     (on any manifest update, status transition, or >= 20h heartbeat) + local `HEALTH.txt`,
+     paired with GitHub Actions `health-check.yml` for automatic Issue alerts & auto-close.
 """
 
 from __future__ import annotations
@@ -32,6 +34,37 @@ if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+
+
+def _utc_iso(ts: float | int | None = None) -> str:
+    dt = _dt.datetime.fromtimestamp(float(ts), tz=_dt.timezone.utc) if ts is not None else _dt.datetime.now(_dt.timezone.utc)
+    return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _parse_utc_iso(s: str | None) -> float | None:
+    if not s:
+        return None
+    try:
+        return _dt.datetime.fromisoformat(str(s).replace("Z", "+00:00")).timestamp()
+    except Exception:
+        return None
+
+
+def _load_json_safe(path: Path) -> dict[str, Any]:
+    if not path.is_file():
+        return {}
+    try:
+        obj = json.loads(path.read_text(encoding="utf-8"))
+        return obj if isinstance(obj, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_json_atomic(path: Path, data: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
 
 
 def _start_http_connect_tunnel(
@@ -212,6 +245,48 @@ def _prune_old_logs(log_dir: Path, keep_days: int = 30) -> None:
             pass
 
 
+def _should_push_health(prev_health: dict[str, Any], new_health: dict[str, Any], *, heartbeat_hours: float = 20.0) -> bool:
+    """Decide whether to push a lightweight health-only commit when no shards changed."""
+    if not prev_health:
+        return True
+    prev_b = prev_health.get("bili") or {}
+    new_b = new_health.get("bili") or {}
+    prev_s = prev_health.get("sukebei") or {}
+    new_s = new_health.get("sukebei") or {}
+    if (
+        prev_health.get("overall_status") != new_health.get("overall_status")
+        or prev_b.get("status") != new_b.get("status")
+        or prev_b.get("is_login") != new_b.get("is_login")
+        or prev_b.get("consecutive_fails") != new_b.get("consecutive_fails")
+        or prev_s.get("status") != new_s.get("status")
+        or prev_s.get("consecutive_fails") != new_s.get("consecutive_fails")
+    ):
+        return True
+    prev_ts = _parse_utc_iso(prev_health.get("updated_at_utc"))
+    if prev_ts is None or (time.time() - prev_ts) >= heartbeat_hours * 3600.0:
+        return True
+    return False
+
+
+def _write_local_health_txt(svc_root: Path, health: dict[str, Any]) -> None:
+    b = health.get("bili") or {}
+    s = health.get("sukebei") or {}
+    lines = [
+        f"anime-index-bot old-win10 Health Summary",
+        f"Updated (UTC): {health.get('updated_at_utc')}",
+        f"Overall:       {str(health.get('overall_status', '')).upper()}",
+        f"Bilibili:      {b.get('status')} | login={b.get('is_login')} | pgc_ok={b.get('pgc_completed')} (pages={b.get('pgc_pages_used')}) | ups={b.get('ups_completed')}/{b.get('ups_total')} | extra_pages={b.get('catchup_extra_pages')} | fails={b.get('consecutive_fails')}",
+        f"Sukebei NSFW:  {s.get('status')} | detail={s.get('health_detail')} | fails={s.get('consecutive_fails')}",
+        f"Last Run:      {health.get('run', {}).get('duration_sec')}s | shards_changed={health.get('run', {}).get('shards_changed')}",
+    ]
+    if b.get("breaker_reason"):
+        lines.append(f"Bili Breaker:  {b.get('breaker_reason')}")
+    try:
+        (svc_root / "HEALTH.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Unattended old-win10 closed-loop Bilibili + Sukebei sync runner")
     ap.add_argument("--repo-dir", default=str(Path(__file__).resolve().parent.parent))
@@ -222,8 +297,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--deploy-key", default=str(Path.home() / ".ssh" / "id_ed25519_anime_index_bot"))
     ap.add_argument("--proxy-host", default="127.0.0.1")
     ap.add_argument("--proxy-port", type=int, default=10808)
-    ap.add_argument("--pgc-pages", type=int, default=12, help="Bili PGC pages per type (default: 12 newest; 0 = full)")
+    ap.add_argument("--pgc-pages", type=int, default=12, help="Base Bili PGC pages per type (auto-scales on outages; 0 = full)")
     ap.add_argument("--max-ups", type=int, default=0, help="Optional cap on Bili UPs (0 = all T1-T3)")
+    ap.add_argument("--max-catchup-pages", type=int, default=6, help="Max adaptive catch-up pages per UP (default: 6)")
     ap.add_argument("--sukebei-max-minutes", type=float, default=25.0)
     ap.add_argument("--sukebei-limit", type=int, default=0, help="Optional cap on Sukebei targets (0 = all seasonal)")
     ap.add_argument("--skip-bili", action="store_true")
@@ -231,7 +307,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--no-push", action="store_true", help="Dry-run without pushing to GitHub")
     args = ap.parse_args(argv)
 
+    run_t0 = time.monotonic()
     repo_dir = Path(args.repo_dir).resolve()
+    svc_root = repo_dir.parent
     py_exe = Path(sys.executable).resolve()
     cli_exe = py_exe.parent / ("anime-index.exe" if sys.platform == "win32" else "anime-index")
     git_exe = args.git_exe if Path(args.git_exe).is_file() else "git"
@@ -239,24 +317,29 @@ def main(argv: list[str] | None = None) -> int:
     deploy_key = Path(args.deploy_key) if args.deploy_key else None
     proxy_url = f"http://{args.proxy_host}:{args.proxy_port}"
 
-    log_dir = repo_dir.parent / "logs"
+    state_file = svc_root / "state.json"
+    health_rel = Path("manifest") / "health" / "oldpc_status.json"
+    health_repo_path = repo_dir / health_rel
+
+    log_dir = svc_root / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
     _prune_old_logs(log_dir)
     stamp = _dt.datetime.now().strftime("%Y-%m-%d_%H%M%S")
     log_path = log_dir / f"sync_{stamp}.log"
     latest_log = log_dir / "latest.log"
 
-    lock_path = repo_dir.parent / ".oldpc_sync.lock"
+    lock_path = svc_root / ".oldpc_sync.lock"
     if lock_path.exists():
         age = time.time() - lock_path.stat().st_mtime
         if age < 3 * 3600:
-            print(f"[oldpc-sync] Another sync instance is active (lock age={age:.0f}s); exiting.", flush=True)
+            _safe_stdout(f"[oldpc-sync] Another sync instance is active (lock age={age:.0f}s); exiting.\n")
             return 0
         lock_path.unlink(missing_ok=True)
     lock_path.write_text(f"{os.getpid()}\n{stamp}\n", encoding="utf-8")
 
-    delta_root = repo_dir.parent / "_delta_tmp"
+    delta_root = svc_root / "_delta_tmp"
     bili_delta_json = delta_root / "bili_delta.json"
+    bili_stats_json = delta_root / "bili_stats.json"
     sukebei_delta_dir = delta_root / "sukebei_shards"
 
     tunnel_srv, tunnel_port = _start_http_connect_tunnel(args.proxy_host, args.proxy_port, "ssh.github.com", 443)
@@ -295,37 +378,122 @@ def main(argv: list[str] | None = None) -> int:
                 shutil.rmtree(delta_root, ignore_errors=True)
             delta_root.mkdir(parents=True, exist_ok=True)
 
-            # 2. Bilibili Direct Domestic-IP Incremental Sync
+            # Load persistent local state (watermarks + failure counters)
+            local_state = _load_json_safe(state_file)
+            local_state.setdefault("version", 1)
+            local_state.setdefault("up_watermarks", {})
+
+            # 2. Bilibili Direct Domestic-IP Incremental Sync (with self-healing watermarks)
             has_bili_delta = False
+            bili_delta_count = 0
+            bili_health: dict[str, Any] = {
+                "status": "skipped",
+                "is_login": bool(local_state.get("bili_last_is_login", True)),
+                "login_failed_since_utc": local_state.get("bili_login_failed_since_utc"),
+                "pgc_completed": False,
+                "pgc_pages_used": args.pgc_pages,
+                "ups_completed": 0,
+                "ups_total": 0,
+                "catchup_extra_pages": 0,
+                "items_updated": 0,
+                "breaker_tripped": False,
+                "breaker_reason": "",
+                "last_pgc_ok_utc": _utc_iso(local_state["bili_pgc_last_ok_ts"]) if local_state.get("bili_pgc_last_ok_ts") else None,
+                "last_up_ok_utc": _utc_iso(local_state["bili_up_last_ok_ts"]) if local_state.get("bili_up_last_ok_ts") else None,
+                "consecutive_fails": int(local_state.get("bili_consecutive_fails") or 0),
+            }
             if not args.skip_bili:
-                log(">>> Step 1: Bilibili direct domestic-IP incremental sync")
+                log(">>> Step 1: Bilibili direct domestic-IP self-healing sync")
                 bili_cmd = [
                     str(cli_exe),
                     "sync-bilibili",
                     "--manifest-dir", "manifest",
                     "--out-web-json", str(bili_delta_json),
+                    "--state-file", str(state_file),
+                    "--stats-json", str(bili_stats_json),
                     "--bangumi-data-proxy", proxy_url,
                     "--pgc-pages", str(args.pgc_pages),
+                    "--max-catchup-pages", str(args.max_catchup_pages),
                 ]
                 if args.max_ups > 0:
                     bili_cmd.extend(["--max-ups", str(args.max_ups)])
-                rc_b = _run_cmd(bili_cmd, cwd=repo_dir, env=direct_env, log_fh=log_fh, timeout=1200)
+                rc_b = _run_cmd(bili_cmd, cwd=repo_dir, env=direct_env, log_fh=log_fh, timeout=1500)
+                # Reload state_file updated atomically by sync-bilibili
+                local_state = _load_json_safe(state_file)
+                bstats = _load_json_safe(bili_stats_json)
+
                 if rc_b == 0 and bili_delta_json.is_file():
                     try:
                         bobj = json.loads(bili_delta_json.read_text(encoding="utf-8"))
-                        has_bili_delta = bool(bobj)
-                        log(f"Bilibili delta items: {len(bobj)}")
+                        bili_delta_count = len(bobj)
+                        has_bili_delta = bili_delta_count > 0
+                        log(f"Bilibili delta items: {bili_delta_count}")
                     except Exception as exc:
                         log(f"[WARN] Failed to parse Bilibili delta JSON: {exc}")
+
+                if rc_b != 0 or not bstats:
+                    bili_status = "error"
+                    bili_fails = int(local_state.get("bili_consecutive_fails") or 0) + 1
+                    is_login = bool(bstats.get("is_login", False))
                 else:
-                    log(f"[WARN] Bilibili sync exited with rc={rc_b}; continuing to Sukebei.")
+                    is_login = bool(bstats.get("is_login", False))
+                    tripped = bool(bstats.get("breaker_tripped", False))
+                    if not is_login:
+                        bili_status = "auth_expired"
+                        bili_fails = int(local_state.get("bili_consecutive_fails") or 0) + 1
+                        if not local_state.get("bili_login_failed_since_utc"):
+                            local_state["bili_login_failed_since_utc"] = _utc_iso()
+                    elif tripped:
+                        bili_status = "rate_limited"
+                        bili_fails = int(local_state.get("bili_consecutive_fails") or 0) + 1
+                        local_state["bili_login_failed_since_utc"] = None
+                    else:
+                        bili_status = "ok"
+                        bili_fails = 0
+                        local_state["bili_login_failed_since_utc"] = None
+
+                local_state["bili_last_is_login"] = is_login
+                local_state["bili_consecutive_fails"] = bili_fails
+                bili_health = {
+                    "status": bili_status,
+                    "is_login": is_login,
+                    "login_failed_since_utc": local_state.get("bili_login_failed_since_utc"),
+                    "pgc_completed": bool(bstats.get("pgc_completed", False)),
+                    "pgc_pages_used": int(bstats.get("pgc_pages_used", args.pgc_pages)),
+                    "ups_completed": int(bstats.get("ups_completed", 0)),
+                    "ups_total": int(bstats.get("ups_total", 0)),
+                    "catchup_extra_pages": int(bstats.get("catchup_extra_pages", 0)),
+                    "items_updated": bili_delta_count,
+                    "breaker_tripped": bool(bstats.get("breaker_tripped", False)),
+                    "breaker_reason": str(bstats.get("breaker_reason") or ""),
+                    "last_pgc_ok_utc": _utc_iso(local_state["bili_pgc_last_ok_ts"]) if local_state.get("bili_pgc_last_ok_ts") else None,
+                    "last_up_ok_utc": _utc_iso(local_state["bili_up_last_ok_ts"]) if local_state.get("bili_up_last_ok_ts") else None,
+                    "consecutive_fails": bili_fails,
+                }
 
             # 3. Sukebei NSFW Incremental Sync (via local proxy, health-gated)
             has_sukebei_delta = False
+            sukebei_shards_cnt = 0
+            sukebei_health: dict[str, Any] = {
+                "status": "skipped",
+                "health_detail": "skipped",
+                "delta_shards": 0,
+                "last_ok_utc": _utc_iso(local_state["sukebei_last_ok_ts"]) if local_state.get("sukebei_last_ok_ts") else None,
+                "consecutive_fails": int(local_state.get("sukebei_consecutive_fails") or 0),
+            }
             if not args.skip_sukebei:
                 ok_sk, detail_sk = _check_sukebei_health(proxy_url)
                 if not ok_sk:
                     log(f"[WARN] Sukebei proxy route unhealthy ({detail_sk}); skipping NSFW sync this run.")
+                    sk_fails = int(local_state.get("sukebei_consecutive_fails") or 0) + 1
+                    local_state["sukebei_consecutive_fails"] = sk_fails
+                    sukebei_health = {
+                        "status": "proxy_unhealthy",
+                        "health_detail": detail_sk,
+                        "delta_shards": 0,
+                        "last_ok_utc": _utc_iso(local_state["sukebei_last_ok_ts"]) if local_state.get("sukebei_last_ok_ts") else None,
+                        "consecutive_fails": sk_fails,
+                    }
                 else:
                     log(f">>> Step 2: Sukebei NSFW incremental sync (health={detail_sk})")
                     cur_year = _dt.date.today().year
@@ -348,33 +516,62 @@ def main(argv: list[str] | None = None) -> int:
                     if args.sukebei_limit > 0:
                         sk_cmd.extend(["--limit", str(args.sukebei_limit)])
                     rc_s = _run_cmd(sk_cmd, cwd=repo_dir, env=git_env, log_fh=log_fh, timeout=int(args.sukebei_max_minutes * 60 + 300))
-                    if rc_s == 0 and sukebei_delta_dir.is_dir() and any(sukebei_delta_dir.glob("*.jsonl")):
-                        has_sukebei_delta = True
-                        log(f"Sukebei delta shards produced: {len(list(sukebei_delta_dir.glob('*.jsonl')))}")
+                    if rc_s == 0:
+                        shards_found = list(sukebei_delta_dir.glob("*.jsonl")) if sukebei_delta_dir.is_dir() else []
+                        sukebei_shards_cnt = len(shards_found)
+                        has_sukebei_delta = sukebei_shards_cnt > 0
+                        local_state["sukebei_last_ok_ts"] = int(time.time())
+                        local_state["sukebei_consecutive_fails"] = 0
+                        sukebei_health = {
+                            "status": "ok",
+                            "health_detail": detail_sk,
+                            "delta_shards": sukebei_shards_cnt,
+                            "last_ok_utc": _utc_iso(local_state["sukebei_last_ok_ts"]),
+                            "consecutive_fails": 0,
+                        }
+                        log(f"Sukebei sync OK (delta_shards={sukebei_shards_cnt})")
                     else:
-                        log(f"Sukebei sync finished (rc={rc_s}, delta={has_sukebei_delta})")
+                        sk_fails = int(local_state.get("sukebei_consecutive_fails") or 0) + 1
+                        local_state["sukebei_consecutive_fails"] = sk_fails
+                        sukebei_health = {
+                            "status": "error",
+                            "health_detail": f"exit={rc_s}",
+                            "delta_shards": 0,
+                            "last_ok_utc": _utc_iso(local_state["sukebei_last_ok_ts"]) if local_state.get("sukebei_last_ok_ts") else None,
+                            "consecutive_fails": sk_fails,
+                        }
+                        log(f"[WARN] Sukebei sync failed (rc={rc_s})")
 
-            if not has_bili_delta and not has_sukebei_delta:
-                log("No new Bilibili or Sukebei deltas produced; exiting cleanly.")
-                return 0
+            overall_ok = (
+                bili_health["status"] in ("ok", "skipped")
+                and sukebei_health["status"] in ("ok", "skipped")
+            )
+            health_payload: dict[str, Any] = {
+                "schema_version": 1,
+                "runner": "old-win10",
+                "updated_at_utc": _utc_iso(),
+                "overall_status": "ok" if overall_ok else "degraded",
+                "bili": bili_health,
+                "sukebei": sukebei_health,
+                "run": {
+                    "duration_sec": round(time.monotonic() - run_t0, 1),
+                    "shards_changed": False,
+                },
+            }
+            _save_json_atomic(state_file, local_state)
+            _write_local_health_txt(svc_root, health_payload)
 
-            # 4. Conflict-Free Replay, Strict Verification & Push Loop
+            # 4. Conflict-Free Replay, Strict Verification & Push Loop (shards + health telemetry)
             _run_cmd([git_exe, "config", "user.name", "anime-index-oldpc[bot]"], cwd=repo_dir, env=git_env, log_fh=log_fh, timeout=30)
             _run_cmd([git_exe, "config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com"], cwd=repo_dir, env=git_env, log_fh=log_fh, timeout=30)
 
             today_str = _dt.date.today().isoformat()
-            parts: list[str] = []
-            if has_bili_delta:
-                parts.append("bili")
-            if has_sukebei_delta:
-                parts.append("nsfw")
-            commit_msg = f"chore(manifest): oldpc {'+'.join(parts)} incremental sync ({today_str})"
-
             for attempt in range(1, 6):
-                log(f">>> Step 3: Conflict-free merge & push attempt {attempt}/5")
+                log(f">>> Step 3: Conflict-free merge, telemetry & push attempt {attempt}/5")
                 if _run_cmd([git_exe, "fetch", remote_url, "main"], cwd=repo_dir, env=git_env, log_fh=log_fh, timeout=180) != 0:
                     continue
                 _run_cmd([git_exe, "reset", "--hard", "FETCH_HEAD"], cwd=repo_dir, env=git_env, log_fh=log_fh, timeout=60)
+                prev_health = _load_json_safe(health_repo_path)
 
                 if has_sukebei_delta:
                     rc_m = _run_cmd(
@@ -401,31 +598,53 @@ def main(argv: list[str] | None = None) -> int:
                         return rc_i
 
                 _run_cmd([git_exe, "add", "manifest/shards/"], cwd=repo_dir, env=git_env, log_fh=log_fh, timeout=60)
-                diff_rc = subprocess.run([git_exe, "diff", "--cached", "--quiet"], cwd=str(repo_dir), env=git_env).returncode
-                if diff_rc == 0:
-                    log("After monotonic merge, no manifest shard changes remain; exiting cleanly.")
+                shards_changed = (
+                    subprocess.run([git_exe, "diff", "--cached", "--quiet"], cwd=str(repo_dir), env=git_env).returncode != 0
+                )
+                health_payload["updated_at_utc"] = _utc_iso()
+                health_payload["run"]["duration_sec"] = round(time.monotonic() - run_t0, 1)
+                health_payload["run"]["shards_changed"] = shards_changed
+                _write_local_health_txt(svc_root, health_payload)
+
+                need_health_push = shards_changed or _should_push_health(prev_health, health_payload)
+                if not need_health_push:
+                    log("No manifest shard changes and health heartbeat is fresh; exiting cleanly.")
                     return 0
 
-                rc_v = _run_cmd(
-                    [str(cli_exe), "verify", "--strict", "--manifest-dir", "manifest"],
-                    cwd=repo_dir,
-                    env=direct_env,
-                    log_fh=log_fh,
-                    timeout=600,
-                )
-                if rc_v != 0:
-                    log(f"[ERROR] Strict manifest verification FAILED (rc={rc_v}); refusing to push!")
-                    return rc_v
+                if shards_changed:
+                    rc_v = _run_cmd(
+                        [str(cli_exe), "verify", "--strict", "--manifest-dir", "manifest"],
+                        cwd=repo_dir,
+                        env=direct_env,
+                        log_fh=log_fh,
+                        timeout=600,
+                    )
+                    if rc_v != 0:
+                        log(f"[ERROR] Strict manifest verification FAILED (rc={rc_v}); refusing to push!")
+                        return rc_v
+
+                _save_json_atomic(health_repo_path, health_payload)
+                _run_cmd([git_exe, "add", str(health_rel)], cwd=repo_dir, env=git_env, log_fh=log_fh, timeout=60)
 
                 if args.no_push:
                     log("[DRY-RUN] --no-push set; skipping commit/push and resetting workspace.")
                     _run_cmd([git_exe, "reset", "--hard", "FETCH_HEAD"], cwd=repo_dir, env=git_env, log_fh=log_fh, timeout=60)
                     return 0
 
+                if shards_changed:
+                    parts: list[str] = []
+                    if has_bili_delta:
+                        parts.append("bili")
+                    if has_sukebei_delta:
+                        parts.append("nsfw")
+                    commit_msg = f"chore(manifest): oldpc {'+'.join(parts)} incremental sync ({today_str})"
+                else:
+                    commit_msg = f"chore(health): oldpc heartbeat [{health_payload['overall_status']}] ({today_str})"
+
                 if _run_cmd([git_exe, "commit", "-m", commit_msg], cwd=repo_dir, env=git_env, log_fh=log_fh, timeout=60) != 0:
                     return 1
                 if _run_cmd([git_exe, "push", remote_url, "HEAD:refs/heads/main"], cwd=repo_dir, env=git_env, log_fh=log_fh, timeout=180) == 0:
-                    log("=== SUCCESS: Pushed verified manifest updates to main ===")
+                    log(f"=== SUCCESS: Pushed `{commit_msg}` to main ===")
                     return 0
                 log(f"[WARN] git push raced with upstream (attempt {attempt}); will re-fetch and replay cleanly.")
                 time.sleep(3.0)

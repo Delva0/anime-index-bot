@@ -1440,6 +1440,19 @@ class TestStoreVerifierCompileAndE2E(unittest.TestCase):
             self.assertEqual(pgc_ep_map["2"]["access_tier"], "vip_pgc")
             self.assertNotIn("13", pgc_ep_map)
 
+            # Movie PGC with multi-dub tracks (`日配`/`中配`) maps preferred original audio to ep_key="1"
+            movie_dub_map = parse_bili_pgc_season_ep_map(
+                {
+                    "episodes": [
+                        {"id": 880001, "title": "中配", "long_title": "", "duration": 6000000, "status": 13, "badge": "会员"},
+                        {"id": 880002, "title": "日配", "long_title": "", "duration": 6000000, "status": 13, "badge": "会员"},
+                    ]
+                }
+            )
+            self.assertEqual(list(movie_dub_map.keys()), ["1"])
+            self.assertEqual(movie_dub_map["1"]["url"], "https://www.bilibili.com/bangumi/play/ep880002")
+            self.assertEqual(movie_dub_map["1"]["access_tier"], "vip_pgc")
+
             rec = _make_pool_record(
                 item_id="bgm:400602",
                 title="葬送的芙莉莲",

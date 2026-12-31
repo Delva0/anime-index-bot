@@ -146,6 +146,10 @@ def normalize_web_source(raw: dict[str, Any], *, today_iso: str = "") -> dict[st
     ep_map = normalize_ep_map(raw.get("ep_map"), default_access_tier=out["access_tier"])
     if ep_map:
         out["ep_map"] = ep_map
+    else:
+        ems = str(raw.get("ep_map_status") or "").strip()
+        if ems in ("unavailable", "unmappable"):
+            out["ep_map_status"] = ems
     return out
 
 
@@ -202,6 +206,9 @@ def merge_web_source_lists(
             union_em = dict(cur_em)
             union_em.update(inc_em)
             merged["ep_map"] = normalize_ep_map(union_em, default_access_tier=merged["access_tier"])
+            merged.pop("ep_map_status", None)
+        elif not merged.get("ep_map_status") and cur.get("ep_map_status"):
+            merged["ep_map_status"] = cur["ep_map_status"]
         by_key[k] = merged
 
     return sort_web_sources(list(by_key.values()))

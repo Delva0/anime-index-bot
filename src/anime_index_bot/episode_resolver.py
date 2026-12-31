@@ -284,6 +284,10 @@ async def resolve_bt_episode_files_async(
     return stats
 
 
+_BILI_PGC_MOVIE_PREF_RE = re.compile(r"(?:日配|日语|日語|原声|原聲|正片|全集|完整版|剧场版|劇場版|电影|電影|OVA|OAD)", re.I)
+_BILI_PGC_MOVIE_DUB_RE = re.compile(r"(?:中配|国语|國語|粤语|粵語|普通话|台配)", re.I)
+
+
 def parse_bili_pgc_season_ep_map(
     result: dict[str, Any],
     *,
@@ -294,30 +298,24 @@ def parse_bili_pgc_season_ep_map(
     eps = result.get("episodes") or []
     if not isinstance(eps, list) or not eps:
         return {}
-    is_single = len(eps) == 1
+    non_pv_eps = [
+        ep
+        for ep in eps
+        if isinstance(ep, dict)
+        and int(ep.get("id") or 0) > 0
+        and not any(bad in str(ep.get("badge") or "") for bad in ("预告", "PV", "先导"))
+    ]
+    if not non_pv_eps:
+        return {}
+    is_single = len(non_pv_eps) == 1
     ep_map: dict[str, dict[str, Any]] = {}
 
-    for ep in eps:
-        if not isinstance(ep, dict):
-            continue
+    def _make_entry(ep: dict[str, Any]) -> dict[str, Any]:
         ep_id = int(ep.get("id") or 0)
-        if not ep_id:
-            continue
         badge = str(ep.get("badge") or "").strip()
-        if any(bad in badge for bad in ("预告", "PV", "先导")):
-            continue
-        ep_title = str(ep.get("title") or "").strip()
-        long_title = str(ep.get("long_title") or "").strip()
-        ep_key = (
-            extract_episode_key(ep_title, is_movie_or_single=is_single, title_ignore_nums=title_ignore_nums)
-            or extract_episode_key(long_title, is_movie_or_single=is_single, title_ignore_nums=title_ignore_nums)
-        )
-        if not ep_key or not VALID_EP_KEY_RE.match(ep_key):
-            continue
         raw_dur = int(ep.get("duration") or 0)
         dur_sec = (raw_dur // 1000) if raw_dur > 10000 else raw_dur
         dur_sec = max(0, dur_sec)
-
         st_code = int(ep.get("status") or 0)
         is_vip = (st_code in (13, 6, 7)) or ("会员" in badge and "限免" not in badge) or ("付费" in badge)
         if is_vip:
@@ -326,12 +324,37 @@ def parse_bili_pgc_season_ep_map(
             acc = "free_geo_restricted"
         else:
             acc = "free_public"
-
-        ep_map[ep_key] = {
+        return {
             "url": f"https://www.bilibili.com/bangumi/play/ep{ep_id}",
             "ranges": [[0, dur_sec]],
             "access_tier": acc,
         }
+
+    for ep in non_pv_eps:
+        ep_title = str(ep.get("title") or "").strip()
+        long_title = str(ep.get("long_title") or "").strip()
+        ep_key = (
+            extract_episode_key(ep_title, is_movie_or_single=is_single, title_ignore_nums=title_ignore_nums)
+            or extract_episode_key(long_title, is_movie_or_single=is_single, title_ignore_nums=title_ignore_nums)
+        )
+        if not ep_key or not VALID_EP_KEY_RE.match(ep_key):
+            continue
+        ep_map[ep_key] = _make_entry(ep)
+
+    # Fallback for PGC movies / OVAs that offer multiple audio-dub tracks (`日配`/`中配`/`正片`)
+    if not ep_map and len(non_pv_eps) <= 4:
+        preferred = [
+            ep for ep in non_pv_eps
+            if _BILI_PGC_MOVIE_PREF_RE.search(f"{ep.get('title') or ''} {ep.get('long_title') or ''}")
+        ]
+        dubbed = [
+            ep for ep in non_pv_eps
+            if _BILI_PGC_MOVIE_DUB_RE.search(f"{ep.get('title') or ''} {ep.get('long_title') or ''}")
+        ]
+        chosen = preferred[0] if preferred else (dubbed[0] if dubbed else (non_pv_eps[0] if is_single else None))
+        if chosen is not None:
+            ep_map["1"] = _make_entry(chosen)
+
     return ep_map
 
 
@@ -391,7 +414,8 @@ def resolve_bilibili_pgc_episodes(
                 ws_copy = dict(ws)
                 if ws_copy.get("platform") == "bilibili" and ws_copy.get("kind") == "bili_pgc":
                     has_ep_map = isinstance(ws_copy.get("ep_map"), dict) and len(ws_copy["ep_map"]) > 0
-                    need = force or (not has_ep_map) or (refresh_recent and is_recent)
+                    already_unavail = ws_copy.get("ep_map_status") in ("unavailable", "unmappable")
+                    need = force or ((not has_ep_map) and (not already_unavail)) or (refresh_recent and is_recent)
                     if need and not bili.breaker_tripped:
                         if limit > 0 and stats["seasons_attempted"] >= limit:
                             new_webs.append(ws_copy)
@@ -401,13 +425,22 @@ def resolve_bilibili_pgc_episodes(
                             ss = int(m_ss.group(1))
                             stats["seasons_attempted"] += 1
                             res_data = bili.pgc_season_info(ss)
-                            if res_data and not bili.breaker_tripped:
-                                is_hktw = "hktw" in str(ws_copy.get("source_key") or "").lower()
-                                em = parse_bili_pgc_season_ep_map(res_data, is_hktw=is_hktw, title_ignore_nums=ignore_nums)
-                                if em and em != ws_copy.get("ep_map"):
-                                    ws_copy["ep_map"] = em
-                                    stats["seasons_resolved"] += 1
-                                    stats["episodes_mapped"] += len(em)
+                            if not bili.breaker_tripped:
+                                if res_data:
+                                    is_hktw = "hktw" in str(ws_copy.get("source_key") or "").lower()
+                                    em = parse_bili_pgc_season_ep_map(res_data, is_hktw=is_hktw, title_ignore_nums=ignore_nums)
+                                    if em:
+                                        if em != ws_copy.get("ep_map") or ws_copy.get("ep_map_status"):
+                                            ws_copy["ep_map"] = em
+                                            ws_copy.pop("ep_map_status", None)
+                                            stats["seasons_resolved"] += 1
+                                            stats["episodes_mapped"] += len(em)
+                                            item_changed = True
+                                    elif not has_ep_map and ws_copy.get("ep_map_status") != "unmappable":
+                                        ws_copy["ep_map_status"] = "unmappable"
+                                        item_changed = True
+                                elif not has_ep_map and ws_copy.get("ep_map_status") != "unavailable":
+                                    ws_copy["ep_map_status"] = "unavailable"
                                     item_changed = True
                 new_webs.append(ws_copy)
 
@@ -492,7 +525,8 @@ def resolve_bilibili_ugc_episodes(
                 wkind = str(ws_copy.get("kind") or "")
                 if ws_copy.get("platform") == "bilibili" and wkind in ("bili_ugc_multip", "bili_ugc_single"):
                     has_ep_map = isinstance(ws_copy.get("ep_map"), dict) and len(ws_copy["ep_map"]) > 0
-                    if (force or not has_ep_map) and not bili.breaker_tripped:
+                    already_unavail = ws_copy.get("ep_map_status") in ("unavailable", "unmappable")
+                    if (force or (not has_ep_map and not already_unavail)) and not bili.breaker_tripped:
                         segs = ws_copy.get("segments") or []
                         acc = str(ws_copy.get("access_tier") or "free_public")
                         # Fast zero-network single-video mapping when unambiguous
@@ -551,9 +585,16 @@ def resolve_bilibili_ugc_episodes(
                                         }
                                 if em:
                                     ws_copy["ep_map"] = em
+                                    ws_copy.pop("ep_map_status", None)
                                     stats["bvs_resolved"] += 1
                                     stats["episodes_mapped"] += len(em)
                                     item_changed = True
+                                elif not has_ep_map and ws_copy.get("ep_map_status") != "unmappable":
+                                    ws_copy["ep_map_status"] = "unmappable"
+                                    item_changed = True
+                            elif not bili.breaker_tripped and not has_ep_map and ws_copy.get("ep_map_status") != "unavailable":
+                                ws_copy["ep_map_status"] = "unavailable"
+                                item_changed = True
                 new_webs.append(ws_copy)
 
             if item_changed:

@@ -556,7 +556,7 @@ def main(argv: list[str] | None = None) -> int:
                         }
                         log(f"Sukebei sync OK (delta_shards={sukebei_shards_cnt})")
                         # Resolve `.torrent` per-episode file paths for seasonal NSFW Sukebei torrents (Schema v4)
-                        log(">>> Step 2B: Sukebei NSFW Schema v4 `.torrent` file-tree resolution")
+                        log(">>> Step 2B: Sukebei NSFW Schema v4 `.torrent` file-tree resolution (seasonal)")
                         _run_cmd(
                             [
                                 str(cli_exe), "resolve-episodes", "--kind", "bt",
@@ -567,6 +567,18 @@ def main(argv: list[str] | None = None) -> int:
                                 "--proxy", proxy_url,
                             ],
                             cwd=repo_dir, env=git_env, log_fh=log_fh, timeout=600,
+                        )
+                        # Gradual self-completing historical Sukebei `.torrent` trickle (becomes <1s no-op once 100% done)
+                        log(">>> Step 2C: Sukebei historical Schema v4 `.torrent` trickle (max 10m)")
+                        _run_cmd(
+                            [
+                                str(cli_exe), "resolve-episodes", "--kind", "bt",
+                                "--manifest-dir", "manifest", "--out-shards-dir", str(sukebei_files_delta_dir),
+                                "--only-sukebei",
+                                "--top-k", "2", "--concurrency", "2", "--max-minutes", "10",
+                                "--proxy", proxy_url,
+                            ],
+                            cwd=repo_dir, env=git_env, log_fh=log_fh, timeout=780,
                         )
                     else:
                         sk_fails = int(local_state.get("sukebei_consecutive_fails") or 0) + 1

@@ -1,5 +1,6 @@
-"""Deterministic sharded JSONL full-pool store (Schema v2), `overrides.json` engine (pins & blacklists),
-monotonic matrix shard merger, and compact read-only SQLite release compiler (`dist/anime_pool.db`).
+"""Deterministic sharded JSONL multi-kind full-pool store (Schema v3: BT + Bilibili + YouTube),
+`overrides.json` engine (pins & blacklists), monotonic matrix shard merger, `video_links.db`
+web-source importer, and compact read-only SQLite release compiler (`dist/anime_pool.db`).
 """
 
 from __future__ import annotations
@@ -14,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from . import SCHEMA_VERSION
-from .catalog import parse_bgm_id, shard_name_for_item
+from .catalog import CatalogItem, is_unaired, parse_bgm_id, shard_name_for_item
 from .rules import (
     DEFAULT_MAX_CANDIDATES,
     DEFAULT_TRACKERS,
@@ -23,12 +24,157 @@ from .rules import (
     select_full_pool_candidates,
 )
 
+VALID_WEB_PLATFORMS = frozenset({"bilibili", "youtube"})
+VALID_WEB_KINDS = frozenset({
+    "bili_pgc",
+    "bili_ugc_multip",
+    "bili_ugc_single",
+    "bili_stitched",
+    "yt_playlist",
+    "yt_video",
+})
+VALID_WEB_ACCESS_TIERS = frozenset({
+    "free_public",
+    "free_geo_restricted",
+    "vip_pgc",
+    "members_only",
+})
+_ACCESS_TIER_ORDER: dict[str, int] = {
+    "free_public": 0,
+    "free_geo_restricted": 1,
+    "vip_pgc": 2,
+    "members_only": 3,
+}
+
+
+def normalize_web_source(raw: dict[str, Any], *, today_iso: str = "") -> dict[str, Any] | None:
+    """Normalize one Bilibili/YouTube source dict into compact canonical Schema v3 form."""
+    if not isinstance(raw, dict):
+        return None
+    platform = str(raw.get("platform") or "").strip().lower()
+    source_key = str(raw.get("source_key") or "").strip()
+    url = str(raw.get("url") or raw.get("url_primary") or "").strip()
+    if not platform or not url:
+        return None
+    if not source_key:
+        source_key = f"{platform}:{url}"
+
+    ref_day = today_iso or _dt.date.today().isoformat()
+    segs_raw = raw.get("segments")
+    if segs_raw is None and isinstance(raw.get("segments_json"), str):
+        try:
+            segs_raw = json.loads(raw["segments_json"])
+        except Exception:
+            segs_raw = []
+    segments = segs_raw if isinstance(segs_raw, list) else []
+
+    eps_raw = raw.get("eps")
+    if isinstance(eps_raw, (list, tuple)) and len(eps_raw) == 2:
+        matched_eps, expected_eps = int(eps_raw[0] or 0), int(eps_raw[1] or 0)
+    else:
+        matched_eps = int(raw.get("matched_eps") or 0)
+        expected_eps = int(raw.get("expected_eps") or 0)
+
+    height_raw = raw.get("height") if "height" in raw else raw.get("quality_height")
+    height = int(height_raw) if isinstance(height_raw, int) and height_raw > 0 else None
+
+    region_val = raw.get("region")
+    if region_val is None and isinstance(raw.get("region_json"), str) and raw["region_json"].strip():
+        try:
+            region_val = json.loads(raw["region_json"])
+        except Exception:
+            region_val = None
+
+    first_seen = str(raw.get("first_seen") or "").strip()[:10] or ref_day
+    last_seen = str(raw.get("last_seen") or "").strip()[:10] or first_seen
+
+    out: dict[str, Any] = {
+        "source_key": source_key,
+        "platform": platform,
+        "kind": str(raw.get("kind") or "").strip(),
+        "source_tier": str(raw.get("source_tier") or "").strip(),
+        "access_tier": str(raw.get("access_tier") or "free_public").strip(),
+        "stage": str(raw.get("stage") or "").strip(),
+        "url": url,
+        "segments": segments,
+        "title": str(raw.get("title") or "").strip(),
+        "channel": str(raw.get("channel") or "").strip(),
+        "eps": [matched_eps, expected_eps],
+        "ttl": str(raw.get("ttl") or raw.get("ttl_class") or "long_term").strip(),
+        "score": round(float(raw.get("score") or 0.0), 2),
+        "first_seen": first_seen,
+        "last_seen": last_seen,
+    }
+    if height is not None:
+        out["height"] = height
+    audio_lang = str(raw.get("audio_lang") or "").strip()
+    if audio_lang:
+        out["audio_lang"] = audio_lang
+    if region_val is not None:
+        out["region"] = region_val
+    if raw.get("pinned"):
+        out["pinned"] = True
+    return out
+
+
+def sort_web_sources(sources: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Deterministically sort web sources: pinned -> free before paid -> score desc -> platform -> key."""
+    return sorted(
+        sources,
+        key=lambda w: (
+            0 if w.get("pinned") else 1,
+            _ACCESS_TIER_ORDER.get(str(w.get("access_tier") or ""), 9),
+            -float(w.get("score") or 0.0),
+            str(w.get("platform") or ""),
+            str(w.get("source_key") or ""),
+        ),
+    )
+
+
+def merge_web_source_lists(
+    existing: list[dict[str, Any]],
+    incoming: list[dict[str, Any]],
+    *,
+    today_iso: str = "",
+) -> list[dict[str, Any]]:
+    """Monotonically union two web-source lists keyed by `(platform, source_key)`."""
+    ref_day = today_iso or _dt.date.today().isoformat()
+    by_key: dict[tuple[str, str], dict[str, Any]] = {}
+
+    for raw in existing or []:
+        norm = normalize_web_source(raw, today_iso=ref_day)
+        if norm is None:
+            continue
+        by_key[(norm["platform"], norm["source_key"])] = norm
+
+    for raw in incoming or []:
+        norm = normalize_web_source(raw, today_iso=ref_day)
+        if norm is None:
+            continue
+        k = (norm["platform"], norm["source_key"])
+        cur = by_key.get(k)
+        if cur is None:
+            by_key[k] = norm
+            continue
+        merged = dict(norm)
+        merged["first_seen"] = min(str(cur.get("first_seen") or norm["first_seen"]), norm["first_seen"])
+        merged["last_seen"] = max(str(cur.get("last_seen") or norm["last_seen"]), norm["last_seen"])
+        if cur.get("pinned") or norm.get("pinned"):
+            merged["pinned"] = True
+        if not merged.get("segments") and cur.get("segments"):
+            merged["segments"] = cur["segments"]
+        by_key[k] = merged
+
+    return sort_web_sources(list(by_key.values()))
+
 
 @dataclass
 class Overrides:
     pins: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     blacklist_hashes: set[str] = field(default_factory=set)
     blacklist_by_item: dict[str, set[str]] = field(default_factory=dict)
+    blacklist_web_keys: set[str] = field(default_factory=set)
+    blacklist_web_by_item: dict[str, set[str]] = field(default_factory=dict)
 
     def is_blacklisted(self, item_id: str, info_hash: str) -> bool:
         ih = (info_hash or "").strip().lower()
@@ -42,6 +188,14 @@ class Overrides:
         out = set(self.blacklist_hashes)
         out.update(self.blacklist_by_item.get(item_id, set()))
         return out
+
+    def is_web_blacklisted(self, item_id: str, source_key: str) -> bool:
+        sk = (source_key or "").strip()
+        if not sk:
+            return False
+        if sk in self.blacklist_web_keys:
+            return True
+        return sk in self.blacklist_web_by_item.get(item_id, set())
 
 
 def load_overrides(path: Path) -> Overrides:
@@ -75,7 +229,20 @@ def load_overrides(path: Path) -> Overrides:
         if s:
             bl_item[str(iid)] = s
 
-    return Overrides(pins=pins_out, blacklist_hashes=bl_global, blacklist_by_item=bl_item)
+    bl_web_global = {str(k).strip() for k in (raw.get("blacklist_web_keys") or []) if str(k).strip()}
+    bl_web_item: dict[str, set[str]] = {}
+    for iid, keys in (raw.get("blacklist_web_by_item") or {}).items():
+        ws = {str(k).strip() for k in (keys or []) if str(k).strip()}
+        if ws:
+            bl_web_item[str(iid)] = ws
+
+    return Overrides(
+        pins=pins_out,
+        blacklist_hashes=bl_global,
+        blacklist_by_item=bl_item,
+        blacklist_web_keys=bl_web_global,
+        blacklist_web_by_item=bl_web_item,
+    )
 
 
 def apply_overrides_to_record(
@@ -84,19 +251,35 @@ def apply_overrides_to_record(
     *,
     max_candidates: int = DEFAULT_MAX_CANDIDATES,
 ) -> dict[str, Any]:
-    """Apply blacklists and manual pinned candidate overrides cleanly to one v2 full-pool record."""
+    """Apply blacklists and manual pinned candidate overrides cleanly to one v3 multi-kind record."""
     rec = dict(record)
     iid = str(rec.get("id") or "")
     today_iso = str(rec.get("checked_at") or "")[:10] or _dt.date.today().isoformat()
     cands = [dict(c) for c in (rec.get("candidates") or []) if isinstance(c, dict)]
+    webs = [dict(w) for w in (rec.get("web_sources") or []) if isinstance(w, dict)]
 
-    # 1. Remove any blacklisted hashes
+    # 1. Remove any blacklisted BT hashes & web source_keys
     filtered = [c for c in cands if not overrides.is_blacklisted(iid, str(c.get("info_hash") or ""))]
+    filtered_webs = [
+        w for w in webs if not overrides.is_web_blacklisted(iid, str(w.get("source_key") or ""))
+    ]
 
-    # 2. Merge any pinned overrides (lightweight or full candidate dicts)
+    # 2. Merge any pinned overrides (BT or web)
     pin_entries = overrides.pins.get(iid) or []
-    pinned_list: list[dict[str, Any]] = []
+    pinned_bt: list[dict[str, Any]] = []
+    pinned_web: list[dict[str, Any]] = []
     for pe in pin_entries:
+        plat = str(pe.get("platform") or "").strip().lower()
+        if plat in VALID_WEB_PLATFORMS:
+            sk = str(pe.get("source_key") or "").strip()
+            if sk and overrides.is_web_blacklisted(iid, sk):
+                continue
+            w_copy = dict(pe)
+            w_copy["pinned"] = True
+            norm_w = normalize_web_source(w_copy, today_iso=today_iso)
+            if norm_w is not None:
+                pinned_web.append(norm_w)
+            continue
         ih = normalize_info_hash(str(pe.get("info_hash") or pe.get("magnet") or ""))
         if not ih or overrides.is_blacklisted(iid, ih):
             continue
@@ -120,24 +303,39 @@ def apply_overrides_to_record(
             "last_seen": str(pe.get("last_seen") or today_iso),
             "pinned": True,
         }
-        pinned_list.append(p_copy)
+        pinned_bt.append(p_copy)
 
-    if pinned_list:
-        filtered = merge_candidate_lists(filtered, pinned_list, today_iso=today_iso)
-
+    if pinned_bt:
+        filtered = merge_candidate_lists(filtered, pinned_bt, today_iso=today_iso)
     filtered = select_full_pool_candidates(filtered, max_candidates=max_candidates)
     rec["candidates"] = filtered
 
-    if rec.get("status") != "unaired":
-        if filtered:
-            rec["status"] = "ok"
-        else:
-            if rec.get("status") == "ok":
-                notes = list(rec.get("audit_notes") or [])
-                if "all_candidates_filtered_by_override" not in notes:
-                    notes.append("all_candidates_filtered_by_override")
-                rec["audit_notes"] = notes
-            rec["status"] = "missing"
+    if pinned_web:
+        filtered_webs = merge_web_source_lists(filtered_webs, pinned_web, today_iso=today_iso)
+    elif filtered_webs:
+        filtered_webs = sort_web_sources(
+            [w for w in (normalize_web_source(x, today_iso=today_iso) for x in filtered_webs) if w is not None]
+        )
+
+    if rec.get("status") == "unaired":
+        rec["candidates"] = []
+        rec.pop("web_sources", None)
+        return rec
+
+    if filtered_webs:
+        rec["web_sources"] = filtered_webs
+    else:
+        rec.pop("web_sources", None)
+
+    if filtered or filtered_webs:
+        rec["status"] = "ok"
+    else:
+        if rec.get("status") == "ok":
+            notes = list(rec.get("audit_notes") or [])
+            if "all_candidates_filtered_by_override" not in notes:
+                notes.append("all_candidates_filtered_by_override")
+            rec["audit_notes"] = notes
+        rec["status"] = "missing"
     return rec
 
 
@@ -241,7 +439,8 @@ def merge_shard_dirs(
     *,
     max_candidates: int = DEFAULT_MAX_CANDIDATES,
 ) -> int:
-    """Deterministically merge shard outputs from parallel matrix runners with monotonic `info_hash` union."""
+    """Deterministically merge shard outputs from parallel matrix runners with monotonic union
+    of BOTH BT `info_hash` candidates AND Bilibili/YouTube `web_sources`."""
     merged: dict[str, dict[str, Any]] = load_all_manifest_records(target_shards_dir)
 
     for sdir in source_dirs:
@@ -258,24 +457,197 @@ def merge_shard_dirs(
                 newer = rec if str(rec.get("checked_at") or "") >= str(cur.get("checked_at") or "") else cur
                 older = cur if newer is rec else rec
                 out_rec = dict(newer)
+                out_rec["schema_version"] = SCHEMA_VERSION
                 if out_rec.get("status") != "unaired":
+                    today_iso = str(out_rec.get("checked_at") or "")[:10]
                     u_cands = merge_candidate_lists(
                         list(older.get("candidates") or []),
                         list(newer.get("candidates") or []),
-                        today_iso=str(out_rec.get("checked_at") or "")[:10],
+                        today_iso=today_iso,
                     )
                     u_cands = select_full_pool_candidates(u_cands, max_candidates=max_candidates)
+                    u_webs = merge_web_source_lists(
+                        list(older.get("web_sources") or []),
+                        list(newer.get("web_sources") or []),
+                        today_iso=today_iso,
+                    )
                     out_rec["candidates"] = u_cands
-                    out_rec["status"] = "ok" if u_cands else "missing"
+                    if u_webs:
+                        out_rec["web_sources"] = u_webs
+                    else:
+                        out_rec.pop("web_sources", None)
+                    out_rec["status"] = "ok" if (u_cands or u_webs) else "missing"
+                else:
+                    out_rec["candidates"] = []
+                    out_rec.pop("web_sources", None)
                 merged[iid] = out_rec
 
     upsert_manifest_records(target_shards_dir, merged)
     return len(merged)
 
 
+def _load_incoming_web_links(source_path: Path, *, today_iso: str) -> dict[str, list[dict[str, Any]]]:
+    """Read verified Bilibili/YouTube links from `video_links.db` (SQLite `links` table)
+    or compact JSON (`anime_links_compact.json`)."""
+    p = Path(source_path).resolve()
+    if not p.exists():
+        raise FileNotFoundError(f"Web links source not found: {p}")
+
+    by_item: dict[str, list[dict[str, Any]]] = {}
+    if p.suffix.lower() in (".db", ".sqlite", ".sqlite3"):
+        conn = sqlite3.connect(f"file:{p.as_posix()}?mode=ro", uri=True)
+        conn.row_factory = sqlite3.Row
+        try:
+            for row in conn.execute(
+                "SELECT item_id, source_key, platform, kind, source_tier, access_tier, stage, "
+                "url_primary, segments_json, title, channel, matched_eps, expected_eps, "
+                "quality_height, audio_lang, region_json, ttl_class, score, verified_at "
+                "FROM links ORDER BY bgm_id, score DESC"
+            ):
+                d = dict(row)
+                iid = str(d.get("item_id") or "").strip()
+                if not iid:
+                    continue
+                v_ts = d.get("verified_at")
+                seen_day = today_iso
+                if isinstance(v_ts, (int, float)) and v_ts > 0:
+                    try:
+                        seen_day = _dt.datetime.fromtimestamp(float(v_ts), tz=_dt.timezone.utc).strftime("%Y-%m-%d")
+                    except Exception:
+                        seen_day = today_iso
+                d["first_seen"] = seen_day
+                d["last_seen"] = seen_day
+                norm = normalize_web_source(d, today_iso=seen_day)
+                if norm is not None:
+                    by_item.setdefault(iid, []).append(norm)
+        finally:
+            conn.close()
+    else:
+        raw = json.loads(p.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            raise ValueError(f"Web links JSON must be an object keyed by item_id: {p}")
+        for iid, entries in raw.items():
+            if not isinstance(entries, list):
+                continue
+            for ent in entries:
+                norm = normalize_web_source(ent, today_iso=today_iso)
+                if norm is not None:
+                    by_item.setdefault(str(iid), []).append(norm)
+    return by_item
+
+
+def import_web_links_to_manifest(
+    manifest_dir: Path,
+    source_path: Path,
+    *,
+    catalog_by_id: dict[str, CatalogItem] | None = None,
+    today: _dt.date | None = None,
+    upgrade_all_schema: bool = True,
+) -> dict[str, Any]:
+    """Monotonically import verified Bilibili/YouTube links into Schema v3 sharded manifest.
+
+    Preserves all existing BT `candidates`, strictly blocks `unaired` items (`0` future leaks),
+    applies `overrides.json`, and upgrades records to `schema_version = 3`.
+    """
+    mdir = Path(manifest_dir)
+    shards_dir = mdir / "shards"
+    ref_today = today or _dt.date.today()
+    today_iso = ref_today.isoformat()
+    checked_at = _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    overrides = load_overrides(mdir / "overrides.json")
+
+    incoming = _load_incoming_web_links(source_path, today_iso=today_iso)
+    existing = load_all_manifest_records(shards_dir)
+
+    stats = {
+        "incoming_items": len(incoming),
+        "incoming_links": sum(len(v) for v in incoming.values()),
+        "imported_items": 0,
+        "imported_links": 0,
+        "newly_ok_items": 0,
+        "multi_source_items": 0,
+        "skipped_unaired": 0,
+        "skipped_unknown_id": 0,
+        "schema_upgraded": 0,
+    }
+    updates: dict[str, dict[str, Any]] = {}
+
+    # 1. Optionally upgrade all existing records cleanly to Schema v3
+    if upgrade_all_schema:
+        for iid, rec in existing.items():
+            if rec.get("schema_version") != SCHEMA_VERSION:
+                rec2 = dict(rec)
+                rec2["schema_version"] = SCHEMA_VERSION
+                updates[iid] = rec2
+                stats["schema_upgraded"] += 1
+
+    # 2. Merge incoming Bilibili / YouTube links monotonically
+    for iid, new_webs in incoming.items():
+        cur = updates.get(iid) or existing.get(iid)
+        cat_it = catalog_by_id.get(iid) if catalog_by_id else None
+
+        if cur is None and cat_it is None:
+            stats["skipped_unknown_id"] += 1
+            continue
+
+        # Strict unaired gate (zero future / unscheduled leaks!)
+        if (cur is not None and cur.get("status") == "unaired") or (
+            cat_it is not None and is_unaired(cat_it, today=ref_today)
+        ):
+            stats["skipped_unaired"] += 1
+            continue
+
+        if cur is None:
+            assert cat_it is not None
+            rec = {
+                "schema_version": SCHEMA_VERSION,
+                "id": cat_it.id,
+                "title": cat_it.title,
+                "orig": cat_it.orig,
+                "platform": cat_it.platform,
+                "year": cat_it.year,
+                "date": cat_it.date,
+                "nsfw": cat_it.nsfw,
+                "status": "missing",
+                "checked_at": checked_at,
+                "queries": {},
+                "candidates": [],
+                "audit_notes": [],
+                "reject_summary": {},
+            }
+        else:
+            rec = dict(cur)
+            rec["schema_version"] = SCHEMA_VERSION
+
+        was_ok = rec.get("status") == "ok"
+        has_bt = bool(rec.get("candidates"))
+        merged_webs = merge_web_source_lists(
+            list(rec.get("web_sources") or []),
+            new_webs,
+            today_iso=today_iso,
+        )
+        rec["web_sources"] = merged_webs
+        rec = apply_overrides_to_record(rec, overrides)
+
+        final_webs = rec.get("web_sources") or []
+        if final_webs:
+            stats["imported_items"] += 1
+            stats["imported_links"] += len(final_webs)
+            if not was_ok and rec.get("status") == "ok":
+                stats["newly_ok_items"] += 1
+            if has_bt:
+                stats["multi_source_items"] += 1
+        updates[iid] = rec
+
+    written = upsert_manifest_records(shards_dir, updates)
+    stats["shards_written"] = len(written)
+    return stats
+
+
 def compile_sqlite(manifest_dir: Path, out_db: Path) -> dict[str, Any]:
-    """Compile verified v2 full-pool manifest shards + `overrides.json` into compact read-only SQLite
-    (`dist/anime_pool.db`) ready for downstream local optimization (`优化表`)."""
+    """Compile verified v3 multi-kind full-pool manifest shards + `overrides.json` into compact
+    read-only SQLite (`dist/anime_pool.db`) with `items`, `candidates` (BT), `web_sources`
+    (Bilibili/YouTube), and unified `all_sources` view ready for downstream `优化表` / `moeroku`."""
     mdir = Path(manifest_dir)
     shards_dir = mdir / "shards"
     overrides = load_overrides(mdir / "overrides.json")
@@ -298,6 +670,12 @@ def compile_sqlite(manifest_dir: Path, out_db: Path) -> dict[str, Any]:
         "missing_items": 0,
         "unaired_items": 0,
         "total_candidates": 0,
+        "total_web_sources": 0,
+        "total_bilibili_sources": 0,
+        "total_youtube_sources": 0,
+        "items_with_bt": 0,
+        "items_with_web": 0,
+        "items_with_both": 0,
     }
 
     conn = sqlite3.connect(str(tmp_path))
@@ -321,6 +699,10 @@ def compile_sqlite(manifest_dir: Path, out_db: Path) -> dict[str, Any]:
                 nsfw INTEGER NOT NULL DEFAULT 0,
                 status TEXT NOT NULL,
                 candidate_count INTEGER NOT NULL DEFAULT 0,
+                web_source_count INTEGER NOT NULL DEFAULT 0,
+                has_bt INTEGER NOT NULL DEFAULT 0,
+                has_bilibili INTEGER NOT NULL DEFAULT 0,
+                has_youtube INTEGER NOT NULL DEFAULT 0,
                 checked_at TEXT NOT NULL,
                 queries_json TEXT NOT NULL,
                 audit_notes_json TEXT NOT NULL
@@ -354,20 +736,88 @@ def compile_sqlite(manifest_dir: Path, out_db: Path) -> dict[str, Any]:
                 last_seen TEXT NOT NULL,
                 PRIMARY KEY (item_id, info_hash)
             );
+            CREATE TABLE web_sources (
+                item_id TEXT NOT NULL,
+                ord INTEGER NOT NULL,
+                source_key TEXT NOT NULL,
+                platform TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                source_tier TEXT NOT NULL,
+                access_tier TEXT NOT NULL,
+                stage TEXT NOT NULL,
+                url TEXT NOT NULL,
+                segments_json TEXT NOT NULL,
+                title TEXT NOT NULL,
+                channel TEXT NOT NULL,
+                matched_eps INTEGER NOT NULL DEFAULT 0,
+                expected_eps INTEGER NOT NULL DEFAULT 0,
+                quality_height INTEGER,
+                audio_lang TEXT NOT NULL DEFAULT '',
+                region_json TEXT,
+                ttl_class TEXT NOT NULL DEFAULT '',
+                score REAL NOT NULL DEFAULT 0.0,
+                first_seen TEXT NOT NULL,
+                last_seen TEXT NOT NULL,
+                PRIMARY KEY (item_id, platform, source_key)
+            );
             CREATE INDEX idx_items_status ON items(status);
             CREATE INDEX idx_items_year ON items(year);
             CREATE INDEX idx_candidates_item_ord ON candidates(item_id, ord);
             CREATE INDEX idx_candidates_info_hash ON candidates(info_hash);
             CREATE INDEX idx_candidates_seeders ON candidates(item_id, is_pack DESC, seeders DESC);
+            CREATE INDEX idx_web_sources_item_ord ON web_sources(item_id, ord);
+            CREATE INDEX idx_web_sources_platform_access ON web_sources(platform, access_tier);
+            CREATE VIEW all_sources AS
+            SELECT
+                item_id,
+                'bt' AS platform,
+                CASE WHEN is_pack = 1 THEN 'bt_pack' ELSE 'bt_single' END AS kind,
+                info_hash AS source_key,
+                magnet AS url,
+                title,
+                group_name AS channel,
+                'free_public' AS access_tier,
+                seeders AS metric_primary,
+                size_bytes,
+                has_zh,
+                res,
+                NULL AS segments_json,
+                first_seen,
+                last_seen
+            FROM candidates
+            UNION ALL
+            SELECT
+                item_id,
+                platform,
+                kind,
+                source_key,
+                url,
+                title,
+                channel,
+                access_tier,
+                CAST(score AS INTEGER) AS metric_primary,
+                0 AS size_bytes,
+                CASE WHEN audio_lang LIKE 'zh%' THEN 1 ELSE 0 END AS has_zh,
+                CASE WHEN quality_height IS NOT NULL THEN quality_height || 'p' ELSE '' END AS res,
+                segments_json,
+                first_seen,
+                last_seen
+            FROM web_sources;
             """
         )
 
         item_rows: list[tuple[Any, ...]] = []
         cand_rows: list[tuple[Any, ...]] = []
+        web_rows: list[tuple[Any, ...]] = []
         for rec in ordered:
             iid = str(rec.get("id") or "")
             status = str(rec.get("status") or "missing")
             cands = list(rec.get("candidates") or [])
+            webs = list(rec.get("web_sources") or [])
+            has_bt = 1 if cands else 0
+            has_bili = 1 if any(str(w.get("platform") or "") == "bilibili" for w in webs) else 0
+            has_yt = 1 if any(str(w.get("platform") or "") == "youtube" for w in webs) else 0
+
             stats["total_items"] += 1
             if status == "ok":
                 stats["ok_items"] += 1
@@ -375,6 +825,12 @@ def compile_sqlite(manifest_dir: Path, out_db: Path) -> dict[str, Any]:
                 stats["unaired_items"] += 1
             else:
                 stats["missing_items"] += 1
+            if has_bt:
+                stats["items_with_bt"] += 1
+            if webs:
+                stats["items_with_web"] += 1
+            if has_bt and webs:
+                stats["items_with_both"] += 1
 
             item_rows.append(
                 (
@@ -388,6 +844,10 @@ def compile_sqlite(manifest_dir: Path, out_db: Path) -> dict[str, Any]:
                     1 if rec.get("nsfw") else 0,
                     status,
                     len(cands),
+                    len(webs),
+                    has_bt,
+                    has_bili,
+                    has_yt,
                     str(rec.get("checked_at") or ""),
                     json.dumps(rec.get("queries") or {}, ensure_ascii=False, separators=(",", ":")),
                     json.dumps(rec.get("audit_notes") or [], ensure_ascii=False, separators=(",", ":")),
@@ -429,13 +889,51 @@ def compile_sqlite(manifest_dir: Path, out_db: Path) -> dict[str, Any]:
                     )
                 )
 
+            for w_idx, w in enumerate(webs):
+                stats["total_web_sources"] += 1
+                wplat = str(w.get("platform") or "")
+                if wplat == "bilibili":
+                    stats["total_bilibili_sources"] += 1
+                elif wplat == "youtube":
+                    stats["total_youtube_sources"] += 1
+                eps = w.get("eps") if isinstance(w.get("eps"), list) and len(w.get("eps")) == 2 else [0, 0]
+                web_rows.append(
+                    (
+                        iid,
+                        w_idx,
+                        str(w.get("source_key") or ""),
+                        wplat,
+                        str(w.get("kind") or ""),
+                        str(w.get("source_tier") or ""),
+                        str(w.get("access_tier") or ""),
+                        str(w.get("stage") or ""),
+                        str(w.get("url") or ""),
+                        json.dumps(w.get("segments") or [], ensure_ascii=False, separators=(",", ":")),
+                        str(w.get("title") or ""),
+                        str(w.get("channel") or ""),
+                        int(eps[0] or 0),
+                        int(eps[1] or 0),
+                        int(w["height"]) if isinstance(w.get("height"), int) else None,
+                        str(w.get("audio_lang") or ""),
+                        json.dumps(w["region"], ensure_ascii=False, separators=(",", ":")) if w.get("region") is not None else None,
+                        str(w.get("ttl") or ""),
+                        float(w.get("score") or 0.0),
+                        str(w.get("first_seen") or ""),
+                        str(w.get("last_seen") or ""),
+                    )
+                )
+
         conn.executemany(
-            "INSERT INTO items VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO items VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             item_rows,
         )
         conn.executemany(
             "INSERT INTO candidates VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             cand_rows,
+        )
+        conn.executemany(
+            "INSERT INTO web_sources VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            web_rows,
         )
         compiled_at = _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         meta_pairs = [

@@ -27,6 +27,7 @@ from .report import generate_audit_report
 from .rules import DEFAULT_MAX_CANDIDATES
 from .store import (
     compile_sqlite,
+    import_web_links_to_manifest,
     load_all_manifest_records,
     load_overrides,
     merge_shard_dirs,
@@ -247,6 +248,25 @@ def _cmd_merge_shards(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_import_web(args: argparse.Namespace) -> int:
+    mdir = Path(args.manifest_dir)
+    cat_map = _load_optional_catalog_map(mdir, args.catalog)
+    stats = import_web_links_to_manifest(
+        mdir,
+        Path(args.source),
+        catalog_by_id=cat_map,
+        upgrade_all_schema=not args.no_upgrade_schema,
+    )
+    print(
+        f"[import-web] Imported {stats['imported_links']} web sources across {stats['imported_items']} items "
+        f"(newly_ok=+{stats['newly_ok_items']}, multi_source={stats['multi_source_items']}, "
+        f"skipped_unaired={stats['skipped_unaired']}, skipped_unknown={stats['skipped_unknown_id']}, "
+        f"schema_upgraded={stats['schema_upgraded']}, shards_written={stats['shards_written']})",
+        flush=True,
+    )
+    return 0
+
+
 def _load_optional_catalog_map(mdir: Path, explicit_catalog: str | None) -> dict[str, CatalogItem] | None:
     if explicit_catalog:
         return {it.id: it for it in load_catalog(Path(explicit_catalog))}
@@ -270,9 +290,11 @@ def _cmd_verify(args: argparse.Namespace) -> int:
         print(
             f"[verify] {verdict} ({rep.elapsed_ms}ms) | shards={st.get('shard_files', 0)} "
             f"items={st.get('total_items', 0)} (ok={st.get('ok', 0)}, missing={st.get('missing', 0)}, "
-            f"unaired={st.get('unaired', 0)}) | candidates={st.get('total_candidates', 0)} "
-            f"(avg={st.get('avg_candidates_per_ok', 0)}/ok, >=5:{st.get('ok_with_5plus', 0)}, "
-            f">=10:{st.get('ok_with_10plus', 0)}) | "
+            f"unaired={st.get('unaired', 0)}) | bt={st.get('total_candidates', 0)} "
+            f"(items={st.get('ok_with_bt', 0)}, avg={st.get('avg_candidates_per_ok', 0)}/ok) | "
+            f"web={st.get('total_web_sources', 0)} (items={st.get('ok_with_web', 0)}, "
+            f"bili={st.get('total_bilibili_sources', 0)}, yt={st.get('total_youtube_sources', 0)}, "
+            f"both={st.get('ok_with_bt_and_web', 0)}) | "
             f"errors={len(rep.errors)} warnings={len(rep.warnings)}",
             flush=True,
         )
@@ -306,7 +328,8 @@ def _cmd_compile(args: argparse.Namespace) -> int:
     print(
         f"[compile] Built {res['out_db']} ({size_kb:.1f} KiB) | "
         f"items={res['total_items']} (ok={res['ok_items']}, missing={res['missing_items']}, "
-        f"unaired={res['unaired_items']}), candidates={res['total_candidates']}",
+        f"unaired={res['unaired_items']}), bt={res['total_candidates']}, "
+        f"web={res['total_web_sources']} (bili={res['total_bilibili_sources']}, yt={res['total_youtube_sources']})",
         flush=True,
     )
     return 0
@@ -364,11 +387,19 @@ def build_parser() -> argparse.ArgumentParser:
     ps.set_defaults(func=_cmd_sync)
 
     # merge-shards
-    pm = sub.add_parser("merge-shards", help="Deterministically merge shard directories with monotonic info_hash union")
+    pm = sub.add_parser("merge-shards", help="Deterministically merge shard directories with monotonic BT & Web union")
     pm.add_argument("--manifest-dir", default="manifest", help="Target manifest root directory")
     pm.add_argument("--max-candidates", type=int, default=DEFAULT_MAX_CANDIDATES, help=f"Max candidates per anime (default: {DEFAULT_MAX_CANDIDATES})")
     pm.add_argument("inputs", nargs="+", help="One or more shard directories to merge into manifest/shards")
     pm.set_defaults(func=_cmd_merge_shards)
+
+    # import-web
+    pi = sub.add_parser("import-web", help="Monotonically import verified Bilibili/YouTube links (video_links.db or JSON) into Schema v3 shards")
+    pi.add_argument("--manifest-dir", default="manifest", help="Target manifest root directory")
+    pi.add_argument("--source", required=True, help="Path to video_links.db (SQLite) or anime_links_compact.json")
+    pi.add_argument("--catalog", default=None, help="Optional catalog path for unaired & ID validation")
+    pi.add_argument("--no-upgrade-schema", action="store_true", help="Only upgrade touched items instead of all shards to Schema v3")
+    pi.set_defaults(func=_cmd_import_web)
 
     # verify
     pv = sub.add_parser("verify", help="Run zero-network deterministic quality-gate audit over entire full-pool manifest")

@@ -47,7 +47,15 @@ from .rules import (
     select_full_pool_candidates,
     verify_source_files_against_item,
 )
-from .store import Overrides, apply_overrides_to_record, iter_shard_files, load_overrides
+from .store import (
+    VALID_WEB_ACCESS_TIERS,
+    VALID_WEB_KINDS,
+    VALID_WEB_PLATFORMS,
+    Overrides,
+    apply_overrides_to_record,
+    iter_shard_files,
+    load_overrides,
+)
 from .trackers import TrackerRateLimiter, fetch_torrent_bytes, search_anime_trackers
 
 VALID_STATUSES = frozenset({"ok", "missing", "unaired"})
@@ -377,7 +385,12 @@ async def build_and_verify_item(
     if probes_used > 0:
         base_rec["boxset_probes"] = probes_used
 
-    if final_pool:
+    # Preserve existing verified Bilibili/YouTube `web_sources` monotonically across BT tracker syncs!
+    prev_webs = list((existing_record or {}).get("web_sources") or [])
+    if prev_webs:
+        base_rec["web_sources"] = prev_webs
+
+    if final_pool or prev_webs:
         base_rec["status"] = "ok"
     else:
         base_rec["status"] = "missing"
@@ -532,6 +545,15 @@ def verify_manifest(
         "missing": 0,
         "unaired": 0,
         "total_candidates": 0,
+        "total_web_sources": 0,
+        "total_bilibili_sources": 0,
+        "total_youtube_sources": 0,
+        "ok_with_bt": 0,
+        "ok_with_web": 0,
+        "ok_with_bilibili": 0,
+        "ok_with_youtube": 0,
+        "ok_with_bt_and_web": 0,
+        "ok_with_free_web": 0,
         "ok_with_5plus": 0,
         "ok_with_10plus": 0,
         "ok_with_pack": 0,
@@ -605,6 +627,12 @@ def verify_manifest(
                     _err("invalid_candidates_type", iid, sname, "`candidates` must be a list")
                     continue
 
+                raw_webs = rec.get("web_sources")
+                if raw_webs is not None and not isinstance(raw_webs, list):
+                    _err("invalid_web_sources_type", iid, sname, "`web_sources` must be a list when present")
+                    continue
+                webs: list[Any] = raw_webs if isinstance(raw_webs, list) else []
+
                 if rec.get("tracker_errors"):
                     stats["tracker_degraded_items"] += 1
                     _warn("tracker_degraded", iid, sname, f"Tracker errors during sync: {rec.get('tracker_errors')}")
@@ -631,14 +659,31 @@ def verify_manifest(
                 if status == "unaired":
                     if cands:
                         _err("unaired_has_candidates", iid, sname, f"Unaired item must have empty candidates, got {len(cands)}")
+                    if webs:
+                        _err("unaired_has_web_sources", iid, sname, f"Unaired item must have empty web_sources, got {len(webs)}")
                     continue
                 if status == "missing":
                     if cands:
                         _err("missing_has_candidates", iid, sname, f"Missing item must have empty candidates, got {len(cands)}")
+                    if webs:
+                        _err("missing_has_web_sources", iid, sname, f"Missing item must have empty web_sources, got {len(webs)}")
                     continue
-                if status == "ok" and len(cands) < 1:
-                    _err("ok_empty_candidates", iid, sname, "Status `ok` requires >= 1 candidate")
+                if status == "ok" and len(cands) < 1 and len(webs) < 1:
+                    _err("ok_empty_candidates", iid, sname, "Status `ok` requires >= 1 BT candidate or web source")
                     continue
+
+                if cands:
+                    stats["ok_with_bt"] += 1
+                if webs:
+                    stats["ok_with_web"] += 1
+                if cands and webs:
+                    stats["ok_with_bt_and_web"] += 1
+                if any(isinstance(w, dict) and w.get("platform") == "bilibili" for w in webs):
+                    stats["ok_with_bilibili"] += 1
+                if any(isinstance(w, dict) and w.get("platform") == "youtube" for w in webs):
+                    stats["ok_with_youtube"] += 1
+                if any(isinstance(w, dict) and w.get("access_tier") in ("free_public", "free_geo_restricted") for w in webs):
+                    stats["ok_with_free_web"] += 1
 
                 if len(cands) >= 5:
                     stats["ok_with_5plus"] += 1
@@ -650,6 +695,64 @@ def verify_manifest(
                     stats["ok_with_zh"] += 1
                 if any(int(c.get("seeders") or 0) > 0 for c in cands if isinstance(c, dict)):
                     stats["ok_with_seeders"] += 1
+
+                # Validate Bilibili / YouTube `web_sources`
+                seen_web_keys: set[tuple[str, str]] = set()
+                for w_idx, ws in enumerate(webs):
+                    if not isinstance(ws, dict):
+                        _err("invalid_web_source_obj", iid, sname, f"web_sources[{w_idx}] must be dict")
+                        continue
+                    stats["total_web_sources"] += 1
+                    wplat = str(ws.get("platform") or "").strip().lower()
+                    wkind = str(ws.get("kind") or "").strip()
+                    wacc = str(ws.get("access_tier") or "").strip()
+                    wkey = str(ws.get("source_key") or "").strip()
+                    wurl = str(ws.get("url") or "").strip()
+
+                    if wplat not in VALID_WEB_PLATFORMS:
+                        _err("invalid_web_platform", iid, sname, f"web_sources[{w_idx}] invalid platform `{wplat}`")
+                    elif wplat == "bilibili":
+                        stats["total_bilibili_sources"] += 1
+                    elif wplat == "youtube":
+                        stats["total_youtube_sources"] += 1
+
+                    if wkind not in VALID_WEB_KINDS:
+                        _err("invalid_web_kind", iid, sname, f"web_sources[{w_idx}] invalid kind `{wkind}`")
+                    if wacc not in VALID_WEB_ACCESS_TIERS:
+                        _err("invalid_web_access_tier", iid, sname, f"web_sources[{w_idx}] invalid access_tier `{wacc}`")
+                    if not wkey:
+                        _err("missing_web_source_key", iid, sname, f"web_sources[{w_idx}] missing source_key")
+                    else:
+                        wk_pair = (wplat, wkey)
+                        if wk_pair in seen_web_keys:
+                            _err("duplicate_web_source_key", iid, sname, f"Duplicate web source_key `{wplat}:{wkey}` inside item")
+                        seen_web_keys.add(wk_pair)
+                        if overrides.is_web_blacklisted(iid, wkey):
+                            _err("blacklisted_web_key_present", iid, sname, f"Blacklisted web source_key `{wkey}` present")
+
+                    if wplat == "bilibili" and not re.match(r"^https://(?:www\.|m\.)?(?:bilibili\.com|b23\.tv)/", wurl):
+                        _err("invalid_web_url", iid, sname, f"web_sources[{w_idx}] non-Bilibili URL `{wurl[:80]}`")
+                    elif wplat == "youtube" and not re.match(r"^https://(?:www\.|m\.)?(?:youtube\.com|youtu\.be)/", wurl):
+                        _err("invalid_web_url", iid, sname, f"web_sources[{w_idx}] non-YouTube URL `{wurl[:80]}`")
+
+                    segs = ws.get("segments")
+                    segs_ok = isinstance(segs, list) and len(segs) >= 1
+                    if segs_ok:
+                        for seg in segs:
+                            if not (isinstance(seg, list) and len(seg) == 2 and isinstance(seg[0], str) and seg[0].startswith("https://") and isinstance(seg[1], list) and len(seg[1]) >= 1):
+                                segs_ok = False
+                                break
+                            for rng in seg[1]:
+                                if not (isinstance(rng, list) and len(rng) == 2 and isinstance(rng[0], (int, float)) and isinstance(rng[1], (int, float)) and 0 <= rng[0] <= rng[1]):
+                                    segs_ok = False
+                                    break
+                            if not segs_ok:
+                                break
+                    if not segs_ok:
+                        _err("invalid_web_segments", iid, sname, f"web_sources[{w_idx}] malformed segments structure")
+
+                if not cands:
+                    continue
 
                 # Prepare authentic item references for offline re-check
                 cat_it = catalog_by_id.get(iid) if catalog_by_id else None
@@ -795,8 +898,8 @@ def verify_manifest(
                 f"Shared franchise/boxset info_hash `{ih[:12]}` across related items: [{all_ids_str}] ({anchor_title[:60]})",
             )
 
-    ok_cnt = int(stats["ok"])
-    stats["avg_candidates_per_ok"] = round(stats["total_candidates"] / ok_cnt, 2) if ok_cnt > 0 else 0.0
+    bt_ok_cnt = int(stats["ok_with_bt"])
+    stats["avg_candidates_per_ok"] = round(stats["total_candidates"] / bt_ok_cnt, 2) if bt_ok_cnt > 0 else 0.0
     report.stats = stats
     report.elapsed_ms = round((time.perf_counter() - t0) * 1000)
     return report

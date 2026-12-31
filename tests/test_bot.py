@@ -57,6 +57,7 @@ from anime_index_bot.store import (
     Overrides,
     apply_overrides_to_record,
     compile_sqlite,
+    import_web_links_to_manifest,
     merge_shard_dirs,
     upsert_manifest_records,
 )
@@ -961,6 +962,150 @@ class TestStoreVerifierCompileAndE2E(unittest.TestCase):
             cand_title="Metropolis (BD 720p) [Afro]", platform="其他", anime_year=None, anime_date="",
             item_title="Metropolis", item_orig="Metropolis",
         ))
+
+    def test_schema_v3_multi_kind_web_import_merge_verify_and_sqlite(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            mdir = root / "manifest"
+            shards = mdir / "shards"
+            shards.mkdir(parents=True)
+            (mdir / "overrides.json").write_text(
+                json.dumps({
+                    "pins": {},
+                    "blacklist_hashes": [],
+                    "blacklist_by_item": {},
+                    "blacklist_web_keys": [],
+                    "blacklist_web_by_item": {"bgm:328609": ["bili_ugc:BV_BANNED"]},
+                }),
+                encoding="utf-8",
+            )
+
+            # Existing BT-only ok item, missing item, and unaired item (all Schema v2 -> auto-upgraded to v3)
+            r_bt = _make_pool_record(item_id="bgm:328609", year=2022, date="2022-10-09", info_hash="1" * 40)
+            r_bt["schema_version"] = 2
+            r_miss = {
+                "schema_version": 2,
+                "id": "bgm:555001",
+                "title": "独立短片",
+                "orig": "Indie Short",
+                "platform": "其他",
+                "year": 2024,
+                "date": "2024-05-01",
+                "nsfw": False,
+                "status": "missing",
+                "checked_at": "2026-12-30T10:00:00Z",
+                "queries": {},
+                "candidates": [],
+                "audit_notes": ["no_tracker_hits"],
+                "reject_summary": {},
+            }
+            r_unaired = {
+                "schema_version": 2,
+                "id": "bgm:999001",
+                "title": "未定档新番",
+                "orig": "TBA Anime",
+                "platform": "TV",
+                "year": None,
+                "date": "",
+                "nsfw": False,
+                "status": "unaired",
+                "checked_at": "2026-12-30T10:00:00Z",
+                "queries": {},
+                "candidates": [],
+                "audit_notes": ["unaired_skipped"],
+                "reject_summary": {},
+            }
+            upsert_manifest_records(shards, {r_bt["id"]: r_bt, r_miss["id"]: r_miss, r_unaired["id"]: r_unaired})
+
+            cat_map = {
+                "bgm:328609": CatalogItem("bgm:328609", 328609, "孤独摇滚！", "ぼっち・ざ・ろっく！", platform="TV", year=2022, date="2022-10-09"),
+                "bgm:555001": CatalogItem("bgm:555001", 555001, "独立短片", "Indie Short", platform="其他", year=2024, date="2024-05-01"),
+                "bgm:999001": CatalogItem("bgm:999001", 999001, "未定档新番", "TBA Anime", platform="TV", year=None, date="", genres=("未定档",)),
+            }
+
+            # Build miniature video_links.db matching anime-recall-lab schema
+            vdb = root / "video_links.db"
+            conn = sqlite3.connect(str(vdb))
+            conn.execute(
+                """
+                CREATE TABLE links (
+                    item_id TEXT NOT NULL, source_key TEXT NOT NULL, bgm_id INTEGER NOT NULL,
+                    platform TEXT NOT NULL, kind TEXT NOT NULL, source_tier TEXT NOT NULL,
+                    access_tier TEXT NOT NULL, stage TEXT NOT NULL, url_primary TEXT NOT NULL,
+                    segments_json TEXT NOT NULL, title TEXT NOT NULL, channel TEXT NOT NULL,
+                    matched_eps INTEGER NOT NULL, expected_eps INTEGER NOT NULL,
+                    quality_height INTEGER, audio_lang TEXT, region_json TEXT,
+                    ttl_class TEXT NOT NULL, score REAL NOT NULL, evidence_json TEXT NOT NULL,
+                    verified_at INTEGER NOT NULL, PRIMARY KEY (item_id, source_key)
+                )
+                """
+            )
+            rows = [
+                ("bgm:328609", "bili_pgc:ss43164", 328609, "bilibili", "bili_pgc", "PGC", "vip_pgc", "stage1_pgc",
+                 "https://www.bilibili.com/bangumi/play/ss43164", '[["https://www.bilibili.com/bangumi/play/ss43164",[[0,0]]]]',
+                 "孤独摇滚！", "哔哩哔哩番剧", 12, 12, 1080, "ja", None, "long_term", 180.0, "{}", 1798642360),
+                ("bgm:328609", "bili_ugc:BV_BANNED", 328609, "bilibili", "bili_ugc_single", "T3", "free_public", "stage3_bili_t123",
+                 "https://www.bilibili.com/video/BV_BANNED", '[["https://www.bilibili.com/video/BV_BANNED",[[0,1400]]]]',
+                 "Banned UGC", "BadUP", 1, 12, 720, "ja", None, "volatile", 50.0, "{}", 1798642360),
+                ("bgm:555001", "yt_vid:abc123XYZ00", 555001, "youtube", "yt_video", "YT_OFFICIAL", "free_public", "stage4_official_site",
+                 "https://www.youtube.com/watch?v=abc123XYZ00", '[["https://www.youtube.com/watch?v=abc123XYZ00",[[0,360]]]]',
+                 "Indie Short Official", "OfficialCh", 1, 1, 1080, "ja", None, "long_term", 150.0, "{}", 1798642360),
+                ("bgm:999001", "yt_vid:leakedPV000", 999001, "youtube", "yt_video", "DIRECT", "free_public", "stage1_dump_direct",
+                 "https://www.youtube.com/watch?v=leakedPV000", '[["https://www.youtube.com/watch?v=leakedPV000",[[0,90]]]]',
+                 "TBA PV", "StudioCh", 1, 1, 1080, "ja", None, "long_term", 120.0, "{}", 1798642360),
+            ]
+            conn.executemany("INSERT INTO links VALUES (" + ",".join(["?"] * 21) + ")", rows)
+            conn.commit()
+            conn.close()
+
+            st = import_web_links_to_manifest(mdir, vdb, catalog_by_id=cat_map, today=_dt.date(2026, 12, 31))
+            self.assertEqual(st["imported_items"], 2)
+            self.assertEqual(st["imported_links"], 2)  # BV_BANNED filtered by overrides, bgm:999001 skipped as unaired!
+            self.assertEqual(st["newly_ok_items"], 1)  # bgm:555001 flipped missing -> ok!
+            self.assertEqual(st["multi_source_items"], 1)  # bgm:328609 has both BT + Bili!
+            self.assertEqual(st["skipped_unaired"], 1)
+
+            # Verify strict offline audit passes with 0 errors and tracks multi-kind counts
+            rep = verify_manifest(mdir, today=_dt.date(2026, 12, 31), catalog_by_id=cat_map)
+            self.assertTrue(rep.ok, f"Unexpected errors: {rep.errors}")
+            self.assertEqual(rep.stats["ok"], 2)
+            self.assertEqual(rep.stats["ok_with_bt"], 1)
+            self.assertEqual(rep.stats["ok_with_web"], 2)
+            self.assertEqual(rep.stats["ok_with_bt_and_web"], 1)
+            self.assertEqual(rep.stats["total_web_sources"], 2)
+
+            # Compile unified SQLite & check `items`, `web_sources`, and `all_sources` view
+            db_out = root / "dist" / "anime_pool.db"
+            cstats = compile_sqlite(mdir, db_out)
+            self.assertEqual(cstats["ok_items"], 2)
+            self.assertEqual(cstats["total_candidates"], 1)
+            self.assertEqual(cstats["total_web_sources"], 2)
+            self.assertEqual(cstats["items_with_both"], 1)
+
+            c2 = sqlite3.connect(str(db_out))
+            try:
+                all_rows = c2.execute("SELECT item_id, platform, kind, source_key FROM all_sources ORDER BY item_id, platform").fetchall()
+                self.assertEqual(
+                    all_rows,
+                    [
+                        ("bgm:328609", "bilibili", "bili_pgc", "bili_pgc:ss43164"),
+                        ("bgm:328609", "bt", "bt_pack", "1" * 40),
+                        ("bgm:555001", "youtube", "yt_video", "yt_vid:abc123XYZ00"),
+                    ],
+                )
+            finally:
+                c2.close()
+
+            # Ensure verifier catches bad web URL, malformed segments, and unaired web leak
+            bad_rec = {
+                **r_unaired,
+                "schema_version": SCHEMA_VERSION,
+                "web_sources": [{"source_key": "yt:1", "platform": "youtube", "kind": "yt_video", "access_tier": "free_public", "url": "https://evil.example/v", "segments": []}],
+            }
+            upsert_manifest_records(shards, {bad_rec["id"]: bad_rec})
+            bad_rep = verify_manifest(mdir, today=_dt.date(2026, 12, 31), catalog_by_id=cat_map)
+            self.assertFalse(bad_rep.ok)
+            self.assertIn("unaired_has_web_sources", {e.code for e in bad_rep.errors})
 
 
 if __name__ == "__main__":

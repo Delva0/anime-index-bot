@@ -644,6 +644,60 @@ def import_web_links_to_manifest(
     return stats
 
 
+def reconcile_manifest_with_catalog(
+    manifest_dir: Path,
+    catalog: list[CatalogItem],
+    *,
+    today: _dt.date | None = None,
+) -> dict[str, int]:
+    """Reconcile existing manifest shards after a Bangumi catalog refresh.
+
+    If a previously unknown/synced item receives an official future release date or
+    `未定档` tag in the updated catalog (`is_unaired == True`), migrate it cleanly to
+    `status="unaired"` in its target year shard with empty candidates/web_sources.
+    """
+    mdir = Path(manifest_dir)
+    shards_dir = mdir / "shards"
+    ref_today = today or _dt.date.today()
+    checked_at = _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    existing = load_all_manifest_records(shards_dir)
+    updates: dict[str, dict[str, Any]] = {}
+    reconciled_unaired = 0
+    for it in catalog:
+        cur = existing.get(it.id)
+        if cur is None:
+            continue
+        if is_unaired(it, today=ref_today) and (
+            cur.get("status") != "unaired"
+            or cur.get("year") != it.year
+            or str(cur.get("date") or "") != it.date
+            or bool(cur.get("candidates"))
+            or bool(cur.get("web_sources"))
+        ):
+            rec = dict(cur)
+            rec["schema_version"] = SCHEMA_VERSION
+            rec["title"] = it.title or str(cur.get("title") or "")
+            rec["orig"] = it.orig or str(cur.get("orig") or "")
+            rec["platform"] = it.platform or str(cur.get("platform") or "")
+            rec["year"] = it.year
+            rec["date"] = it.date
+            rec["nsfw"] = it.nsfw
+            rec["status"] = "unaired"
+            rec["checked_at"] = checked_at
+            rec["candidates"] = []
+            rec.pop("web_sources", None)
+            notes = list(rec.get("audit_notes") or [])
+            if "reconciled_unaired_from_catalog" not in notes:
+                notes.append("reconciled_unaired_from_catalog")
+            rec["audit_notes"] = notes
+            updates[it.id] = rec
+            reconciled_unaired += 1
+
+    written = upsert_manifest_records(shards_dir, updates) if updates else []
+    return {"reconciled_unaired": reconciled_unaired, "shards_written": len(written)}
+
+
 def compile_sqlite(manifest_dir: Path, out_db: Path) -> dict[str, Any]:
     """Compile verified v3 multi-kind full-pool manifest shards + `overrides.json` into compact
     read-only SQLite (`dist/anime_pool.db`) with `items`, `candidates` (BT), `web_sources`

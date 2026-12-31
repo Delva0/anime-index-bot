@@ -885,7 +885,7 @@ class _BiliDirectClient:
         season_status: int = -1,
         style_id: int = -1,
     ) -> dict[str, Any]:
-        self._pace("pgc", 0.22, 0.08)
+        self._pace("pgc", 0.45, 0.15)
         params: dict[str, Any] = {
             "season_type": season_type,
             "area": area,

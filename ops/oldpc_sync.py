@@ -216,7 +216,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--deploy-key", default=str(Path.home() / ".ssh" / "id_ed25519_anime_index_bot"))
     ap.add_argument("--proxy-host", default="127.0.0.1")
     ap.add_argument("--proxy-port", type=int, default=10808)
-    ap.add_argument("--pgc-pages", type=int, default=0, help="Bili PGC pages per type (0 = full)")
+    ap.add_argument("--pgc-pages", type=int, default=12, help="Bili PGC pages per type (default: 12 newest; 0 = full)")
     ap.add_argument("--max-ups", type=int, default=0, help="Optional cap on Bili UPs (0 = all T1-T3)")
     ap.add_argument("--sukebei-max-minutes", type=float, default=25.0)
     ap.add_argument("--sukebei-limit", type=int, default=0, help="Optional cap on Sukebei targets (0 = all seasonal)")

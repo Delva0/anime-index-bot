@@ -32,6 +32,7 @@ from .store import (
     load_all_manifest_records,
     load_overrides,
     merge_shard_dirs,
+    reconcile_manifest_with_catalog,
     upsert_manifest_records,
 )
 from .trackers import TrackerRateLimiter, build_http_clients, resolve_proxy_url
@@ -55,9 +56,13 @@ def _cmd_update_catalog(args: argparse.Namespace) -> int:
     proxy_url = resolve_proxy_url(args.proxy)
     res = update_catalog_from_bangumi_archive(out_path, archive_path=arch, proxy_url=proxy_url)
     size_kb = out_path.stat().st_size / 1024.0
+    rec_stats = {"reconciled_unaired": 0, "shards_written": 0}
+    if (mdir / "shards").is_dir():
+        rec_stats = reconcile_manifest_with_catalog(mdir, load_catalog(out_path))
     print(
         f"[update-catalog] Source={res['asset']} | prev={res['previous']} parsed={res['parsed']} "
-        f"added=+{res['added']} updated={res['updated']} total={res['total']} -> {out_path} ({size_kb:.1f} KiB)",
+        f"added=+{res['added']} updated={res['updated']} total={res['total']} "
+        f"reconciled_unaired={rec_stats['reconciled_unaired']} -> {out_path} ({size_kb:.1f} KiB)",
         flush=True,
     )
     return 0

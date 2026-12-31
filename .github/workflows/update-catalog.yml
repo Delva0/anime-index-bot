@@ -40,7 +40,7 @@ jobs:
             git fetch origin main
             git reset --hard origin/main
             anime-index update-catalog --manifest-dir manifest
-            git add manifest/catalog.jsonl.gz manifest/shards/
+            git add manifest/catalog.jsonl.gz manifest/catalog_episodes.jsonl.gz manifest/shards/
             if git diff --cached --quiet; then
               echo "Catalog already up to date."
               exit 0

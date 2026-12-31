@@ -300,6 +300,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--pgc-pages", type=int, default=12, help="Base Bili PGC pages per type (auto-scales on outages; 0 = full)")
     ap.add_argument("--max-ups", type=int, default=0, help="Optional cap on Bili UPs (0 = all T1-T3)")
     ap.add_argument("--max-catchup-pages", type=int, default=6, help="Max adaptive catch-up pages per UP (default: 6)")
+    ap.add_argument("--bili-ep-limit", type=int, default=120, help="Gradual daily backfill cap for Bili PGC/UGC ep_map (default: 120 each)")
     ap.add_argument("--sukebei-max-minutes", type=float, default=25.0)
     ap.add_argument("--sukebei-limit", type=int, default=0, help="Optional cap on Sukebei targets (0 = all seasonal)")
     ap.add_argument("--skip-bili", action="store_true")
@@ -340,7 +341,9 @@ def main(argv: list[str] | None = None) -> int:
     delta_root = svc_root / "_delta_tmp"
     bili_delta_json = delta_root / "bili_delta.json"
     bili_stats_json = delta_root / "bili_stats.json"
+    bili_ep_delta_dir = delta_root / "bili_ep_shards"
     sukebei_delta_dir = delta_root / "sukebei_shards"
+    sukebei_files_delta_dir = delta_root / "sukebei_files_shards"
 
     tunnel_srv, tunnel_port = _start_http_connect_tunnel(args.proxy_host, args.proxy_port, "ssh.github.com", 443)
     remote_url = f"ssh://git@127.0.0.1:{tunnel_port}/{args.repo_slug}.git"
@@ -471,6 +474,28 @@ def main(argv: list[str] | None = None) -> int:
                     "consecutive_fails": bili_fails,
                 }
 
+                # Gradual Schema v4 per-episode `ep_map` backfill for Bilibili PGC & UGC (only if no 412 tripped)
+                if bili_status == "ok" and args.bili_ep_limit > 0:
+                    log(f">>> Step 1B: Bilibili Schema v4 per-episode ep_map backfill (limit={args.bili_ep_limit})")
+                    _run_cmd(
+                        [
+                            str(cli_exe), "resolve-episodes", "--kind", "bili-pgc",
+                            "--manifest-dir", "manifest", "--out-shards-dir", str(bili_ep_delta_dir),
+                            "--limit", str(args.bili_ep_limit),
+                        ],
+                        cwd=repo_dir, env=direct_env, log_fh=log_fh, timeout=600,
+                    )
+                    _run_cmd(
+                        [
+                            str(cli_exe), "resolve-episodes", "--kind", "bili-ugc",
+                            "--manifest-dir", "manifest", "--out-shards-dir", str(bili_ep_delta_dir),
+                            "--limit", str(args.bili_ep_limit),
+                        ],
+                        cwd=repo_dir, env=direct_env, log_fh=log_fh, timeout=600,
+                    )
+
+            has_bili_ep_delta = bili_ep_delta_dir.is_dir() and any(bili_ep_delta_dir.glob("*.jsonl"))
+
             # 3. Sukebei NSFW Incremental Sync (via local proxy, health-gated)
             has_sukebei_delta = False
             sukebei_shards_cnt = 0
@@ -530,6 +555,19 @@ def main(argv: list[str] | None = None) -> int:
                             "consecutive_fails": 0,
                         }
                         log(f"Sukebei sync OK (delta_shards={sukebei_shards_cnt})")
+                        # Resolve `.torrent` per-episode file paths for seasonal NSFW Sukebei torrents (Schema v4)
+                        log(">>> Step 2B: Sukebei NSFW Schema v4 `.torrent` file-tree resolution")
+                        _run_cmd(
+                            [
+                                str(cli_exe), "resolve-episodes", "--kind", "bt",
+                                "--manifest-dir", "manifest", "--out-shards-dir", str(sukebei_files_delta_dir),
+                                "--nsfw-only", "--only-sukebei",
+                                "--year", str(cur_year), "--year", str(prev_year),
+                                "--top-k", "3", "--concurrency", "2", "--max-minutes", "8",
+                                "--proxy", proxy_url,
+                            ],
+                            cwd=repo_dir, env=git_env, log_fh=log_fh, timeout=600,
+                        )
                     else:
                         sk_fails = int(local_state.get("sukebei_consecutive_fails") or 0) + 1
                         local_state["sukebei_consecutive_fails"] = sk_fails
@@ -573,9 +611,17 @@ def main(argv: list[str] | None = None) -> int:
                 _run_cmd([git_exe, "reset", "--hard", "FETCH_HEAD"], cwd=repo_dir, env=git_env, log_fh=log_fh, timeout=60)
                 prev_health = _load_json_safe(health_repo_path)
 
+                merge_inputs: list[str] = []
                 if has_sukebei_delta:
+                    merge_inputs.append(str(sukebei_delta_dir))
+                if sukebei_files_delta_dir.is_dir() and any(sukebei_files_delta_dir.glob("*.jsonl")):
+                    merge_inputs.append(str(sukebei_files_delta_dir))
+                if has_bili_ep_delta:
+                    merge_inputs.append(str(bili_ep_delta_dir))
+
+                if merge_inputs:
                     rc_m = _run_cmd(
-                        [str(cli_exe), "merge-shards", "--manifest-dir", "manifest", str(sukebei_delta_dir)],
+                        [str(cli_exe), "merge-shards", "--manifest-dir", "manifest", *merge_inputs],
                         cwd=repo_dir,
                         env=direct_env,
                         log_fh=log_fh,

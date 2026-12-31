@@ -1,0 +1,170 @@
+name: Backfill Schema v4 Episode Maps (BT Files + YouTube)
+
+on:
+  workflow_dispatch:
+    inputs:
+      resolve_yt:
+        description: "Resolve YouTube per-episode ep_map via videos.list (50 vids/unit)"
+        type: boolean
+        required: false
+        default: true
+      resolve_bt:
+        description: "Resolve BT .torrent per-episode file paths across 20 shards"
+        type: boolean
+        required: false
+        default: true
+      shard_count:
+        description: "Parallel BT shards (1..20)"
+        required: false
+        default: "20"
+      top_k:
+        description: "Max BT torrents resolved per anime"
+        required: false
+        default: "5"
+      max_minutes:
+        description: "Per-shard runtime budget in minutes"
+        required: false
+        default: "75"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: resolve-episodes-backfill
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      shards: ${{ steps.calc.outputs.shards }}
+      shard_count: ${{ steps.calc.outputs.shard_count }}
+      top_k: ${{ steps.calc.outputs.top_k }}
+      max_minutes: ${{ steps.calc.outputs.max_minutes }}
+      run_yt: ${{ steps.calc.outputs.run_yt }}
+      run_bt: ${{ steps.calc.outputs.run_bt }}
+    steps:
+      - id: calc
+        env:
+          IN_SHARDS: ${{ github.event.inputs.shard_count || '20' }}
+          IN_TOPK: ${{ github.event.inputs.top_k || '5' }}
+          IN_MAX_MIN: ${{ github.event.inputs.max_minutes || '75' }}
+          IN_YT: ${{ github.event.inputs.resolve_yt }}
+          IN_BT: ${{ github.event.inputs.resolve_bt }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          n = max(1, min(20, int(os.environ.get("IN_SHARDS") or "20")))
+          topk = max(1, min(15, int(os.environ.get("IN_TOPK") or "5")))
+          m = max(5, min(180, int(os.environ.get("IN_MAX_MIN") or "75")))
+          run_yt = "false" if os.environ.get("IN_YT") == "false" else "true"
+          run_bt = "false" if os.environ.get("IN_BT") == "false" else "true"
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"shards={json.dumps(list(range(1, n + 1)))}\n")
+              fh.write(f"shard_count={n}\n")
+              fh.write(f"top_k={topk}\n")
+              fh.write(f"max_minutes={m}\n")
+              fh.write(f"run_yt={run_yt}\n")
+              fh.write(f"run_bt={run_bt}\n")
+          PY
+
+  resolve-yt:
+    needs: plan
+    if: needs.plan.outputs.run_yt == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --upgrade pip && python -m pip install -e .
+      - name: Batch-resolve YouTube per-episode ep_map
+        env:
+          YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
+        run: |
+          mkdir -p _delta_yt_ep
+          anime-index resolve-episodes --kind yt --manifest-dir manifest --out-shards-dir _delta_yt_ep
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ep-delta-yt
+          path: _delta_yt_ep/*.jsonl
+          if-no-files-found: ignore
+          retention-days: 7
+
+  resolve-bt-shard:
+    needs: plan
+    if: needs.plan.outputs.run_bt == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJson(needs.plan.outputs.shards) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --upgrade pip && python -m pip install -e .
+      - name: Resolve BT torrent file lists (shard ${{ matrix.shard }}/${{ needs.plan.outputs.shard_count }})
+        run: |
+          mkdir -p _delta_bt_ep
+          anime-index resolve-episodes --kind bt --manifest-dir manifest --out-shards-dir _delta_bt_ep \
+            --shard "${{ matrix.shard }}/${{ needs.plan.outputs.shard_count }}" \
+            --exclude-sukebei --top-k "${{ needs.plan.outputs.top_k }}" \
+            --concurrency 4 --max-minutes "${{ needs.plan.outputs.max_minutes }}"
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ep-delta-bt-${{ matrix.shard }}
+          path: _delta_bt_ep/*.jsonl
+          if-no-files-found: ignore
+          retention-days: 7
+
+  merge-and-push:
+    needs: [plan, resolve-yt, resolve-bt-shard]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --upgrade pip && python -m pip install -e .
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ep-delta-*
+          path: _incoming_ep
+      - name: Conflict-free merge, strict verify & push
+        run: |
+          git config user.name "anime-index-bot[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          shopt -s nullglob
+          DIRS=(_incoming_ep/ep-delta-*)
+          if [ "${#DIRS[@]}" -eq 0 ]; then
+            echo "No episode-map delta artifacts found."
+            exit 0
+          fi
+          for attempt in 1 2 3 4 5; do
+            git fetch origin main
+            git reset --hard origin/main
+            anime-index merge-shards --manifest-dir manifest "${DIRS[@]}"
+            git add manifest/shards/
+            if git diff --cached --quiet; then
+              echo "No manifest changes to commit."
+              exit 0
+            fi
+            anime-index verify --strict --manifest-dir manifest
+            git commit -m "chore(manifest): Schema v4 per-episode BT files & YT ep_map backfill ($(date -u +%Y-%m-%d))"
+            if git push origin main; then
+              exit 0
+            fi
+            echo "Push race detected (attempt $attempt); replaying..."
+            sleep 3
+          done
+          exit 1

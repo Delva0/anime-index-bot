@@ -58,9 +58,27 @@ jobs:
             anime-index sync --manifest-dir manifest --year "$CUR_YEAR" --year "$PREV_YEAR" $EXTRA_ARGS
           fi
 
+      - name: Resolve per-episode BT torrent file trees for seasonal anime (Schema v4)
+        run: |
+          mkdir -p _delta_bt_files
+          CUR_YEAR=$(date -u +%Y)
+          PREV_YEAR=$((CUR_YEAR - 1))
+          if ls _delta_shards/*.jsonl >/dev/null 2>&1; then
+            anime-index merge-shards --manifest-dir manifest _delta_shards
+          fi
+          anime-index resolve-episodes --kind bt --manifest-dir manifest --out-shards-dir _delta_bt_files \
+            --year "$CUR_YEAR" --year "$PREV_YEAR" --exclude-sukebei --top-k 5 --concurrency 4 --max-minutes 15
+
       - name: Conflict-free monotonic merge, verify & push
         run: |
-          if ! ls _delta_shards/*.jsonl >/dev/null 2>&1; then
+          MERGE_DIRS=()
+          if ls _delta_shards/*.jsonl >/dev/null 2>&1; then
+            MERGE_DIRS+=(_delta_shards)
+          fi
+          if ls _delta_bt_files/*.jsonl >/dev/null 2>&1; then
+            MERGE_DIRS+=(_delta_bt_files)
+          fi
+          if [ "${#MERGE_DIRS[@]}" -eq 0 ]; then
             echo "No seasonal delta shards produced."
             exit 0
           fi
@@ -69,7 +87,7 @@ jobs:
           for attempt in 1 2 3 4 5; do
             git fetch origin main
             git reset --hard origin/main
-            anime-index merge-shards --manifest-dir manifest _delta_shards
+            anime-index merge-shards --manifest-dir manifest "${MERGE_DIRS[@]}"
             git add manifest/shards/
             if git diff --cached --quiet; then
               echo "No manifest changes to commit."

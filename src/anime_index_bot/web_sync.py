@@ -31,6 +31,7 @@ from typing import Any
 import httpx
 
 from .catalog import CatalogItem, is_item_nsfw, is_unaired, parse_iso_date
+from .episodes import VALID_EP_KEY_RE, _extract_title_ignore_nums, extract_episode_key
 from .rules import extract_season_num, fold_cjk
 from .store import load_all_manifest_records
 
@@ -704,6 +705,8 @@ def sync_youtube_incremental(
             vmeta = yt.videos_batch(vids)
             min_ep_dur = matcher.expected_min_ep_dur(ws)
             valid_segs: list[list[Any]] = []
+            valid_ep_pairs: list[tuple[str, str, list[list[int]]]] = []
+            ignore_nums = _extract_title_ignore_nums((ws.item.title, ws.item.orig, *ws.item.aliases))
             region_sample = None
             audio_sample = ""
             real_ch = cname
@@ -728,7 +731,15 @@ def sync_youtube_incremental(
                     region_sample = cd["regionRestriction"]
                 if not audio_sample:
                     audio_sample = str(sn.get("defaultAudioLanguage") or sn.get("defaultLanguage") or "").lower()
-                valid_segs.append([f"https://www.youtube.com/watch?v={vid}", [[0, dur]]])
+                w_url = f"https://www.youtube.com/watch?v={vid}"
+                valid_segs.append([w_url, [[0, dur]]])
+                ek = extract_episode_key(
+                    vt,
+                    is_movie_or_single=(ws.item.platform == "剧场版"),
+                    title_ignore_nums=ignore_nums,
+                )
+                if ek and VALID_EP_KEY_RE.match(ek):
+                    valid_ep_pairs.append((ek, w_url, [[0, dur]]))
 
             dt_item = parse_iso_date(ws.item.date)
             is_airing_recent = bool(dt_item and (ref_today - dt_item).days <= 180)
@@ -770,6 +781,13 @@ def sync_youtube_incremental(
                     entry["audio_lang"] = audio_sample
                 if region_sample:
                     entry["region"] = region_sample
+                if valid_ep_pairs:
+                    ep_map: dict[str, dict[str, Any]] = {}
+                    for ek, w_url, rngs in valid_ep_pairs:
+                        if ek not in ep_map:
+                            ep_map[ek] = {"url": w_url, "ranges": rngs, "access_tier": access_tier}
+                    if ep_map:
+                        entry["ep_map"] = ep_map
                 by_item[ws.item.id].append(entry)
                 stats["playlists_verified"] += 1
             else:
@@ -940,6 +958,25 @@ class _BiliDirectClient:
         if code != 0:
             return []
         return list((((j.get("data") or {}).get("list") or {}).get("vlist")) or [])
+
+    def pgc_season_info(self, season_id: int) -> dict[str, Any]:
+        """Fetch per-episode Bilibili PGC season info (`ep_id`, `title`, `status`, `badge`, `duration`)."""
+        if self.breaker_tripped:
+            return {}
+        self._pace("pgc_ep", 0.45, 0.15)
+        r = self.client.get(
+            "https://api.bilibili.com/pgc/view/web/season",
+            params={"season_id": season_id},
+        )
+        self.http_calls += 1
+        if 400 <= r.status_code < 500:
+            self.breaker_tripped = True
+            self.breaker_reason = f"pgc_season HTTP {r.status_code} (ss{season_id})"
+            return {}
+        j = r.json()
+        if j.get("code") != 0:
+            return {}
+        return j.get("result") or {}
 
     def video_view(self, bvid: str) -> dict[str, Any]:
         if self.breaker_tripped:
@@ -1172,7 +1209,7 @@ def sync_bilibili_incremental(
                         if (ep_hint or 1) <= prev_eps and str(prev_pgc.get("access_tier") or "") == access_tier:
                             continue
                     url = f"https://www.bilibili.com/bangumi/play/ss{ss}"
-                    by_item[ws.item.id].append({
+                    pgc_entry: dict[str, Any] = {
                         "source_key": pgc_key,
                         "platform": "bilibili",
                         "kind": "bili_pgc",
@@ -1191,7 +1228,18 @@ def sync_bilibili_incremental(
                         "score": 160.0 if is_free else 125.0,
                         "first_seen": today_iso,
                         "last_seen": today_iso,
-                    })
+                    }
+                    # Populate explicit per-episode `ep_map` on newly discovered/updated PGC seasons
+                    if not bili.breaker_tripped:
+                        from .episode_resolver import parse_bili_pgc_season_ep_map
+
+                        s_res = bili.pgc_season_info(ss)
+                        if s_res and not bili.breaker_tripped:
+                            ign = _extract_title_ignore_nums((ws.item.title, ws.item.orig, *ws.item.aliases))
+                            em = parse_bili_pgc_season_ep_map(s_res, is_hktw=False, title_ignore_nums=ign)
+                            if em:
+                                pgc_entry["ep_map"] = em
+                    by_item[ws.item.id].append(pgc_entry)
                     stats["pgc_matched"] += 1
                 if not d.get("has_next") or not lst or bili.breaker_tripped:
                     break
@@ -1282,6 +1330,8 @@ def sync_bilibili_incremental(
                             continue
                         pages = vinfo.get("pages") or []
                         valid_segs: list[list[Any]] = []
+                        ugc_ep_map: dict[str, dict[str, Any]] = {}
+                        ign_u = _extract_title_ignore_nums((ws.item.title, ws.item.orig, *ws.item.aliases))
                         first_cid = 0
                         for pg_obj in pages:
                             pnum = int(pg_obj.get("page") or 0)
@@ -1295,6 +1345,13 @@ def sync_bilibili_incremental(
                                 first_cid = int(pg_obj["cid"])
                             p_url = f"https://www.bilibili.com/video/{bvid}" + (f"?p={pnum}" if len(pages) > 1 else "")
                             valid_segs.append([p_url, [[0, pdur]]])
+                            ek = extract_episode_key(
+                                ppart if len(pages) > 1 else vtitle,
+                                is_movie_or_single=(len(pages) == 1 and ws.item.platform == "剧场版"),
+                                title_ignore_nums=ign_u,
+                            )
+                            if ek and VALID_EP_KEY_RE.match(ek) and ek not in ugc_ep_map:
+                                ugc_ep_map[ek] = {"url": p_url, "ranges": [[0, pdur]], "access_tier": "free_public"}
 
                         if not valid_segs:
                             continue
@@ -1311,7 +1368,7 @@ def sync_bilibili_incremental(
                         kind = "bili_ugc_multip" if len(valid_segs) >= 2 else "bili_ugc_single"
                         t_code = tier_short.get(up_tier, "T3")
                         score = 138.0 if t_code == "T1" else (128.0 if t_code == "T2" else 118.0)
-                        by_item[ws.item.id].append({
+                        ugc_entry: dict[str, Any] = {
                             "source_key": skey,
                             "platform": "bilibili",
                             "kind": kind,
@@ -1328,7 +1385,10 @@ def sync_bilibili_incremental(
                             "score": score,
                             "first_seen": today_iso,
                             "last_seen": today_iso,
-                        })
+                        }
+                        if ugc_ep_map:
+                            ugc_entry["ep_map"] = ugc_ep_map
+                        by_item[ws.item.id].append(ugc_entry)
                         existing_web[("bilibili", skey)] = {"eps": [len(valid_segs), len(valid_segs)], "access_tier": "free_public"}
                         stats["up_videos_verified"] += 1
 

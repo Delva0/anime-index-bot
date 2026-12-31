@@ -24,6 +24,13 @@ from .catalog import (
     sample_stratified,
     update_catalog_from_bangumi_archive,
 )
+from .episode_resolver import (
+    resolve_bilibili_pgc_episodes,
+    resolve_bilibili_ugc_episodes,
+    resolve_bt_episode_files_async,
+    resolve_youtube_episodes,
+)
+from .episodes import find_default_episode_catalog, load_episode_catalog
 from .report import generate_audit_report
 from .rules import DEFAULT_MAX_CANDIDATES
 from .store import (
@@ -62,10 +69,118 @@ def _cmd_update_catalog(args: argparse.Namespace) -> int:
     print(
         f"[update-catalog] Source={res['asset']} | prev={res['previous']} parsed={res['parsed']} "
         f"added=+{res['added']} updated={res['updated']} total={res['total']} "
+        f"episodes={res.get('episodes_total', 0)} ({res.get('episodes_subjects', 0)} works) "
         f"reconciled_unaired={rec_stats['reconciled_unaired']} -> {out_path} ({size_kb:.1f} KiB)",
         flush=True,
     )
     return 0
+
+
+def _cmd_resolve_episodes(args: argparse.Namespace) -> int:
+    import os as _os
+
+    mdir = Path(args.manifest_dir)
+    cat_path = Path(args.catalog) if args.catalog else find_default_catalog(mdir)
+    catalog = load_catalog(cat_path)
+    ep_cat_p = Path(args.episodes_catalog) if args.episodes_catalog else find_default_episode_catalog(mdir)
+    episodes_by_item = load_episode_catalog(ep_cat_p) if ep_cat_p else {}
+    out_dir = Path(args.out_shards_dir) if args.out_shards_dir else None
+    kind = str(args.kind).strip().lower()
+    proxy_url = resolve_proxy_url(args.proxy) if args.proxy else None
+
+    if kind == "bt":
+        st = asyncio.run(
+            resolve_bt_episode_files_async(
+                mdir,
+                catalog,
+                episodes_by_item,
+                out_shards_dir=out_dir,
+                ids=args.ids,
+                years=args.year,
+                shard=args.shard,
+                nsfw_only=bool(args.nsfw_only),
+                exclude_sukebei=bool(args.exclude_sukebei),
+                only_sukebei=bool(args.only_sukebei),
+                top_k=int(args.top_k or 5),
+                concurrency=int(args.concurrency or 4),
+                proxy_url=proxy_url,
+                max_minutes=args.max_minutes,
+                limit=args.limit,
+                force=bool(args.force),
+            )
+        )
+        print(
+            f"[resolve-episodes:bt] targets={st['targets_considered']} updated={st['items_updated']} "
+            f"attempted={st['torrents_attempted']} resolved={st['torrents_resolved']} "
+            f"failed={st['torrents_failed']} files_mapped={st['files_mapped']} elapsed={st['elapsed_s']}s",
+            flush=True,
+        )
+        return 0
+
+    if kind == "bili-pgc":
+        cred_p = Path(args.cred_path) if args.cred_path else None
+        st = resolve_bilibili_pgc_episodes(
+            mdir,
+            catalog,
+            out_shards_dir=out_dir,
+            cred_path=cred_p,
+            years=args.year,
+            limit=int(args.limit or 0),
+            refresh_recent=not bool(args.no_recent_refresh),
+            force=bool(args.force),
+        )
+        print(
+            f"[resolve-episodes:bili-pgc] attempted={st['seasons_attempted']} resolved={st['seasons_resolved']} "
+            f"episodes={st['episodes_mapped']} items={st['items_updated']} breaker={st['breaker_tripped']}",
+            flush=True,
+        )
+        return 0
+
+    if kind == "bili-ugc":
+        cred_p = Path(args.cred_path) if args.cred_path else None
+        st = resolve_bilibili_ugc_episodes(
+            mdir,
+            catalog,
+            episodes_by_item,
+            out_shards_dir=out_dir,
+            cred_path=cred_p,
+            years=args.year,
+            limit=int(args.limit or 0),
+            force=bool(args.force),
+        )
+        print(
+            f"[resolve-episodes:bili-ugc] attempted={st['bvs_attempted']} resolved={st['bvs_resolved']} "
+            f"episodes={st['episodes_mapped']} items={st['items_updated']} breaker={st['breaker_tripped']}",
+            flush=True,
+        )
+        return 0
+
+    if kind == "yt":
+        api_key = (args.api_key or _os.environ.get("YOUTUBE_API_KEY") or "").strip()
+        if not api_key:
+            print("[resolve-episodes:yt] ERROR: Missing --api-key or YOUTUBE_API_KEY.", file=sys.stderr, flush=True)
+            return 1
+        st = resolve_youtube_episodes(
+            mdir,
+            catalog,
+            episodes_by_item,
+            api_key=api_key,
+            out_shards_dir=out_dir,
+            proxy_url=proxy_url,
+            years=args.year,
+            limit_sources=int(args.limit or 0),
+            force=bool(args.force),
+        )
+        print(
+            f"[resolve-episodes:yt] queued={st['sources_queued']} vids={st['unique_videos_fetched']} "
+            f"resolved={st['sources_resolved']} episodes={st['episodes_mapped']} "
+            f"items={st['items_updated']} quota_units={st['quota_units']}",
+            flush=True,
+        )
+        return 0
+
+    print(f"[resolve-episodes] Unknown --kind {kind!r}", file=sys.stderr)
+    return 2
 
 
 def _cmd_sync_youtube(args: argparse.Namespace) -> int:
@@ -484,8 +599,10 @@ def _cmd_compile(args: argparse.Namespace) -> int:
     print(
         f"[compile] Built {res['out_db']} ({size_kb:.1f} KiB) | "
         f"items={res['total_items']} (ok={res['ok_items']}, missing={res['missing_items']}, "
-        f"unaired={res['unaired_items']}), bt={res['total_candidates']}, "
-        f"web={res['total_web_sources']} (bili={res['total_bilibili_sources']}, yt={res['total_youtube_sources']})",
+        f"unaired={res['unaired_items']}), bt={res['total_candidates']} (with_files={res['bt_candidates_with_files']}), "
+        f"web={res['total_web_sources']} (bili={res['total_bilibili_sources']}, yt={res['total_youtube_sources']}, "
+        f"with_ep_map={res['web_sources_with_ep_map']}), "
+        f"episodes={res['total_episodes']} (covered={res['episodes_with_sources']}, ep_sources={res['total_episode_sources']})",
         flush=True,
     )
     return 0
@@ -555,6 +672,30 @@ def build_parser() -> argparse.ArgumentParser:
     pb.add_argument("--bangumi-data-proxy", default=None, help="Optional proxy ONLY for fetching bangumi-data JSON (Bilibili itself ALWAYS stays direct)")
     pb.add_argument("--out-web-json", default=None, help="Write delta JSON instead of modifying manifest/shards directly")
     pb.set_defaults(func=_cmd_sync_bilibili)
+
+    # resolve-episodes
+    pre = sub.add_parser("resolve-episodes", help="Resolve explicit per-episode BT file trees (`files`) and Web `ep_map` pointers (Schema v4)")
+    pre.add_argument("--kind", required=True, choices=["bt", "bili-pgc", "bili-ugc", "yt"], help="Source kind to resolve")
+    pre.add_argument("--manifest-dir", default="manifest", help="Manifest root directory")
+    pre.add_argument("--out-shards-dir", default=None, help="Optional separate shard output directory for conflict-free delta merge")
+    pre.add_argument("--catalog", default=None, help="Path to catalog.jsonl.gz")
+    pre.add_argument("--episodes-catalog", default=None, help="Path to catalog_episodes.jsonl.gz")
+    pre.add_argument("--ids", nargs="+", default=None, help="Specific Bangumi IDs")
+    pre.add_argument("--year", type=int, action="append", default=None, help="Filter by release year (repeatable)")
+    pre.add_argument("--shard", default=None, help="1-indexed CI matrix shard slice K/M (e.g. 1/20, for --kind bt)")
+    pre.add_argument("--nsfw-only", action="store_true", help="Restrict to NSFW items only")
+    pre.add_argument("--exclude-sukebei", action="store_true", help="Skip sukebei.nyaa.si torrent downloads (for cloud runners)")
+    pre.add_argument("--only-sukebei", action="store_true", help="Only resolve sukebei.nyaa.si torrents (for local proxy runner)")
+    pre.add_argument("--top-k", type=int, default=5, help="Max BT candidates resolved per anime (default: 5)")
+    pre.add_argument("--concurrency", type=int, default=4, help="Concurrent BT torrent downloads (default: 4)")
+    pre.add_argument("--proxy", default=None, help="Optional HTTP/HTTPS proxy URL")
+    pre.add_argument("--api-key", default=None, help="YouTube Data API v3 key (for --kind yt)")
+    pre.add_argument("--cred-path", default=None, help="Bilibili credential.json path (for --kind bili-pgc / bili-ugc)")
+    pre.add_argument("--max-minutes", type=float, default=None, help="Optional graceful runtime budget in minutes")
+    pre.add_argument("--limit", type=int, default=None, help="Optional max items/seasons/sources cap")
+    pre.add_argument("--no-recent-refresh", action="store_true", help="Do not re-check recent PGC seasons that already have ep_map")
+    pre.add_argument("--force", action="store_true", help="Re-resolve entries that already have files/ep_map")
+    pre.set_defaults(func=_cmd_resolve_episodes)
 
     # sync
     ps = sub.add_parser("sync", help="Collect ample valid magnets into the low-cost static full pool (monotonic union)")

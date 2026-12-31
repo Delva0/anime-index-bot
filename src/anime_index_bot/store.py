@@ -16,6 +16,13 @@ from typing import Any
 
 from . import SCHEMA_VERSION
 from .catalog import CatalogItem, is_unaired, parse_bgm_id, shard_name_for_item
+from .episodes import (
+    VALID_EP_KEY_RE,
+    EpisodeEntry,
+    ep_key_sort_tuple,
+    find_default_episode_catalog,
+    load_episode_catalog,
+)
 from .rules import (
     DEFAULT_MAX_CANDIDATES,
     DEFAULT_TRACKERS,
@@ -45,6 +52,28 @@ _ACCESS_TIER_ORDER: dict[str, int] = {
     "vip_pgc": 2,
     "members_only": 3,
 }
+
+
+def normalize_ep_map(raw_ep_map: Any, *, default_access_tier: str = "free_public") -> dict[str, dict[str, Any]]:
+    """Normalize and deterministically sort a Schema v4 per-episode `ep_map`."""
+    if not isinstance(raw_ep_map, dict):
+        return {}
+    cleaned: dict[str, dict[str, Any]] = {}
+    for k, v in raw_ep_map.items():
+        ek = str(k or "").strip()
+        if not ek or not VALID_EP_KEY_RE.match(ek) or not isinstance(v, dict):
+            continue
+        u = str(v.get("url") or "").strip()
+        if not u:
+            continue
+        rngs = v.get("ranges")
+        if not isinstance(rngs, list) or not rngs:
+            rngs = [[0, 0]]
+        acc = str(v.get("access_tier") or default_access_tier).strip()
+        if acc not in VALID_WEB_ACCESS_TIERS:
+            acc = default_access_tier
+        cleaned[ek] = {"url": u, "ranges": rngs, "access_tier": acc}
+    return {k: cleaned[k] for k in sorted(cleaned.keys(), key=ep_key_sort_tuple)}
 
 
 def normalize_web_source(raw: dict[str, Any], *, today_iso: str = "") -> dict[str, Any] | None:
@@ -114,6 +143,9 @@ def normalize_web_source(raw: dict[str, Any], *, today_iso: str = "") -> dict[st
         out["region"] = region_val
     if raw.get("pinned"):
         out["pinned"] = True
+    ep_map = normalize_ep_map(raw.get("ep_map"), default_access_tier=out["access_tier"])
+    if ep_map:
+        out["ep_map"] = ep_map
     return out
 
 
@@ -163,6 +195,13 @@ def merge_web_source_lists(
             merged["pinned"] = True
         if not merged.get("segments") and cur.get("segments"):
             merged["segments"] = cur["segments"]
+        # Monotonically union per-episode `ep_map` (incoming overrides same ep_key, preserves others)
+        cur_em = cur.get("ep_map") if isinstance(cur.get("ep_map"), dict) else {}
+        inc_em = norm.get("ep_map") if isinstance(norm.get("ep_map"), dict) else {}
+        if cur_em or inc_em:
+            union_em = dict(cur_em)
+            union_em.update(inc_em)
+            merged["ep_map"] = normalize_ep_map(union_em, default_access_tier=merged["access_tier"])
         by_key[k] = merged
 
     return sort_web_sources(list(by_key.values()))
@@ -730,7 +769,14 @@ def compile_sqlite(manifest_dir: Path, out_db: Path) -> dict[str, Any]:
         "items_with_bt": 0,
         "items_with_web": 0,
         "items_with_both": 0,
+        "total_episodes": 0,
+        "episodes_with_sources": 0,
+        "total_episode_sources": 0,
+        "bt_candidates_with_files": 0,
+        "web_sources_with_ep_map": 0,
     }
+    ep_cat_path = find_default_episode_catalog(mdir)
+    episodes_catalog: dict[str, list[EpisodeEntry]] = load_episode_catalog(ep_cat_path) if ep_cat_path else {}
 
     conn = sqlite3.connect(str(tmp_path))
     try:
@@ -821,6 +867,47 @@ def compile_sqlite(manifest_dir: Path, out_db: Path) -> dict[str, Any]:
             CREATE INDEX idx_candidates_seeders ON candidates(item_id, is_pack DESC, seeders DESC);
             CREATE INDEX idx_web_sources_item_ord ON web_sources(item_id, ord);
             CREATE INDEX idx_web_sources_platform_access ON web_sources(platform, access_tier);
+            CREATE TABLE episodes (
+                item_id TEXT NOT NULL,
+                ep_key TEXT NOT NULL,
+                bgm_ep_id INTEGER,
+                ep_type INTEGER NOT NULL DEFAULT 0,
+                sort REAL NOT NULL DEFAULT 0.0,
+                title TEXT NOT NULL DEFAULT '',
+                orig_title TEXT NOT NULL DEFAULT '',
+                airdate TEXT NOT NULL DEFAULT '',
+                duration_sec INTEGER,
+                source_count INTEGER NOT NULL DEFAULT 0,
+                has_bt INTEGER NOT NULL DEFAULT 0,
+                has_bili INTEGER NOT NULL DEFAULT 0,
+                has_yt INTEGER NOT NULL DEFAULT 0,
+                has_free_web INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (item_id, ep_key)
+            );
+            CREATE TABLE episode_sources (
+                item_id TEXT NOT NULL,
+                ep_key TEXT NOT NULL,
+                ord INTEGER NOT NULL,
+                platform TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                source_key TEXT NOT NULL,
+                access_tier TEXT NOT NULL,
+                url TEXT NOT NULL,
+                info_hash TEXT NOT NULL DEFAULT '',
+                file_index INTEGER,
+                file_path TEXT NOT NULL DEFAULT '',
+                size_bytes INTEGER NOT NULL DEFAULT 0,
+                ranges_json TEXT,
+                res TEXT NOT NULL DEFAULT '',
+                has_zh INTEGER NOT NULL DEFAULT 0,
+                seeders INTEGER NOT NULL DEFAULT 0,
+                channel TEXT NOT NULL DEFAULT '',
+                explicit INTEGER NOT NULL DEFAULT 1,
+                PRIMARY KEY (item_id, ep_key, platform, source_key, ord)
+            );
+            CREATE INDEX idx_episodes_item ON episodes(item_id, ep_type, sort);
+            CREATE INDEX idx_ep_sources_lookup ON episode_sources(item_id, ep_key, ord);
+            CREATE INDEX idx_ep_sources_platform ON episode_sources(platform, access_tier);
             CREATE VIEW all_sources AS
             SELECT
                 item_id,
@@ -863,6 +950,8 @@ def compile_sqlite(manifest_dir: Path, out_db: Path) -> dict[str, Any]:
         item_rows: list[tuple[Any, ...]] = []
         cand_rows: list[tuple[Any, ...]] = []
         web_rows: list[tuple[Any, ...]] = []
+        episode_rows: list[tuple[Any, ...]] = []
+        ep_source_rows: list[tuple[Any, ...]] = []
         for rec in ordered:
             iid = str(rec.get("id") or "")
             status = str(rec.get("status") or "missing")
@@ -977,6 +1066,145 @@ def compile_sqlite(manifest_dir: Path, out_db: Path) -> dict[str, Any]:
                     )
                 )
 
+            # Schema v4: Flatten explicit per-episode BT files + Web ep_map into `episodes` & `episode_sources`
+            cat_eps_list = episodes_catalog.get(iid) or []
+            ep_meta_by_key: dict[str, EpisodeEntry] = {e.key: e for e in cat_eps_list}
+            ep_buckets: dict[str, list[dict[str, Any]]] = {}
+
+            if status == "ok":
+                for c in cands:
+                    c_files = c.get("files") if isinstance(c.get("files"), list) else []
+                    if not c_files:
+                        continue
+                    stats["bt_candidates_with_files"] += 1
+                    m = c.get("meta") if isinstance(c.get("meta"), dict) else {}
+                    ih_l = str(c.get("info_hash") or "").lower()
+                    mag = f"magnet:?xt=urn:btih:{ih_l}"
+                    res_s = str(m.get("res") or "")
+                    zh_i = 1 if m.get("has_zh") else 0
+                    seeds_i = int(c.get("seeders") or 0)
+                    grp_s = str(c.get("group") or "")
+                    for fe in c_files:
+                        if not (isinstance(fe, list) and len(fe) == 4):
+                            continue
+                        ek, f_idx, f_path, f_sz = str(fe[0]), int(fe[1]), str(fe[2]), int(fe[3])
+                        ep_buckets.setdefault(ek, []).append({
+                            "platform": "bt",
+                            "kind": "bt_file",
+                            "source_key": ih_l,
+                            "access_tier": "free_public",
+                            "url": mag,
+                            "info_hash": ih_l,
+                            "file_index": f_idx,
+                            "file_path": f_path,
+                            "size_bytes": f_sz,
+                            "ranges_json": None,
+                            "res": res_s,
+                            "has_zh": zh_i,
+                            "seeders": seeds_i,
+                            "channel": grp_s,
+                            "explicit": 1,
+                            "_sort": (2, -seeds_i, -zh_i, ih_l, f_idx),
+                        })
+
+                for w in webs:
+                    wplat = str(w.get("platform") or "")
+                    wkind = str(w.get("kind") or "")
+                    skey = str(w.get("source_key") or "")
+                    ch_s = str(w.get("channel") or "")
+                    res_s = f"{w['height']}p" if isinstance(w.get("height"), int) else ""
+                    zh_i = 1 if str(w.get("audio_lang") or "").startswith("zh") else 0
+                    w_score = float(w.get("score") or 0.0)
+                    em = w.get("ep_map") if isinstance(w.get("ep_map"), dict) and w["ep_map"] else None
+                    ep_kind = "bili_pgc_ep" if wkind == "bili_pgc" else ("bili_ugc_ep" if wplat == "bilibili" else "yt_ep")
+
+                    if em:
+                        stats["web_sources_with_ep_map"] += 1
+                        for ek, eobj in em.items():
+                            if not isinstance(eobj, dict):
+                                continue
+                            acc = str(eobj.get("access_tier") or w.get("access_tier") or "free_public")
+                            tier_rank = 0 if acc == "free_public" else (1 if acc == "free_geo_restricted" else (3 if acc == "vip_pgc" else 4))
+                            ep_buckets.setdefault(str(ek), []).append({
+                                "platform": wplat,
+                                "kind": ep_kind,
+                                "source_key": skey,
+                                "access_tier": acc,
+                                "url": str(eobj.get("url") or w.get("url") or ""),
+                                "info_hash": "",
+                                "file_index": None,
+                                "file_path": "",
+                                "size_bytes": 0,
+                                "ranges_json": json.dumps(eobj.get("ranges") or [[0, 0]], separators=(",", ":")),
+                                "res": res_s,
+                                "has_zh": zh_i,
+                                "seeders": 0,
+                                "channel": ch_s,
+                                "explicit": 1,
+                                "_sort": (tier_rank, -w_score, wplat, skey, 0),
+                            })
+                    else:
+                        # Graceful single-episode/movie fallback (`explicit=0`) until `ep_map` backfill completes
+                        segs = w.get("segments") or []
+                        main_cnt = sum(1 for e in cat_eps_list if e.ep_type == 0)
+                        if wkind in ("bili_ugc_single", "yt_video") and len(segs) == 1 and (rec.get("platform") == "剧场版" or main_cnt <= 1):
+                            acc = str(w.get("access_tier") or "free_public")
+                            tier_rank = 0 if acc == "free_public" else (1 if acc == "free_geo_restricted" else 3)
+                            ep_buckets.setdefault("1", []).append({
+                                "platform": wplat,
+                                "kind": ep_kind,
+                                "source_key": skey,
+                                "access_tier": acc,
+                                "url": str(segs[0][0]),
+                                "info_hash": "",
+                                "file_index": None,
+                                "file_path": "",
+                                "size_bytes": 0,
+                                "ranges_json": json.dumps(segs[0][1], separators=(",", ":")),
+                                "res": res_s,
+                                "has_zh": zh_i,
+                                "seeders": 0,
+                                "channel": ch_s,
+                                "explicit": 0,
+                                "_sort": (tier_rank + 1, -w_score, wplat, skey, 0),
+                            })
+
+            all_ep_keys = sorted(set(ep_meta_by_key.keys()) | set(ep_buckets.keys()), key=ep_key_sort_tuple)
+            for ek in all_ep_keys:
+                e_meta = ep_meta_by_key.get(ek)
+                srcs = sorted(ep_buckets.get(ek) or [], key=lambda x: x["_sort"])
+                stats["total_episodes"] += 1
+                if srcs:
+                    stats["episodes_with_sources"] += 1
+                has_ep_bt = 1 if any(s["platform"] == "bt" for s in srcs) else 0
+                has_ep_bili = 1 if any(s["platform"] == "bilibili" for s in srcs) else 0
+                has_ep_yt = 1 if any(s["platform"] == "youtube" for s in srcs) else 0
+                has_ep_free_web = 1 if any(
+                    s["platform"] in ("bilibili", "youtube") and s["access_tier"] in ("free_public", "free_geo_restricted")
+                    for s in srcs
+                ) else 0
+
+                if e_meta is not None:
+                    ep_id_v, ep_type_v, sort_v = e_meta.ep_id, e_meta.ep_type, e_meta.sort
+                    ep_title, ep_orig, ep_date, ep_dur = e_meta.title, e_meta.orig_title, e_meta.airdate, e_meta.duration_sec
+                else:
+                    ep_id_v = None
+                    ep_type_v = 1 if ek.startswith("sp:") else 0
+                    sort_v = ep_key_sort_tuple(ek)[1]
+                    ep_title, ep_orig, ep_date, ep_dur = "", "", "", None
+
+                episode_rows.append((
+                    iid, ek, ep_id_v, ep_type_v, sort_v, ep_title, ep_orig, ep_date, ep_dur,
+                    len(srcs), has_ep_bt, has_ep_bili, has_ep_yt, has_ep_free_web,
+                ))
+                for s_ord, s in enumerate(srcs):
+                    stats["total_episode_sources"] += 1
+                    ep_source_rows.append((
+                        iid, ek, s_ord, s["platform"], s["kind"], s["source_key"], s["access_tier"],
+                        s["url"], s["info_hash"], s["file_index"], s["file_path"], s["size_bytes"],
+                        s["ranges_json"], s["res"], s["has_zh"], s["seeders"], s["channel"], s["explicit"],
+                    ))
+
         conn.executemany(
             "INSERT INTO items VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             item_rows,
@@ -988,6 +1216,14 @@ def compile_sqlite(manifest_dir: Path, out_db: Path) -> dict[str, Any]:
         conn.executemany(
             "INSERT INTO web_sources VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             web_rows,
+        )
+        conn.executemany(
+            "INSERT INTO episodes VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            episode_rows,
+        )
+        conn.executemany(
+            "INSERT INTO episode_sources VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            ep_source_rows,
         )
         compiled_at = _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         meta_pairs = [

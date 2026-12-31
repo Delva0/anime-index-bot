@@ -474,6 +474,14 @@ def update_catalog_from_bangumi_archive(
             zip_path = tmp_zip
 
         fresh_items = parse_bangumi_archive_zip(zip_path)
+        # Also extract authoritative Bangumi episode metadata (`manifest/catalog_episodes.jsonl.gz`)
+        # from the exact same weekly zip at zero extra network cost!
+        from .episodes import parse_bangumi_episodes_zip, write_episode_catalog
+
+        allowed_ids = {it.bgm_id for it in existing.values()} | {it.bgm_id for it in fresh_items}
+        ep_map = parse_bangumi_episodes_zip(zip_path, allowed_bgm_ids=allowed_ids)
+        ep_out = out.parent / ("catalog_episodes.jsonl.gz" if out.suffix == ".gz" else "catalog_episodes.jsonl")
+        ep_total = write_episode_catalog(ep_map, ep_out) if ep_map else 0
     finally:
         if tmp_zip is not None and tmp_zip.exists():
             try:
@@ -522,6 +530,8 @@ def update_catalog_from_bangumi_archive(
         "added": added,
         "updated": updated,
         "total": total,
+        "episodes_total": ep_total,
+        "episodes_subjects": len(ep_map),
     }
 
 

@@ -2109,6 +2109,22 @@ def merge_candidate_lists(
             cur_meta = dict(cur.get("meta") or {}) if isinstance(cur.get("meta"), dict) else {}
             cur_meta.update({k: v for k, v in inc["meta"].items() if v not in ("", None)})
             merged["meta"] = cur_meta
+
+        # Schema v4: monotonically preserve resolved `.torrent` per-episode `files`
+        cur_files = cur.get("files") if isinstance(cur.get("files"), list) else []
+        inc_files = inc.get("files") if isinstance(inc.get("files"), list) else []
+        if inc_files and (not cur_files or len(inc_files) >= len(cur_files)):
+            merged["files"] = inc_files
+            if inc.get("files_checked_at"):
+                merged["files_checked_at"] = inc["files_checked_at"]
+            merged.pop("files_status", None)
+        elif cur_files:
+            merged["files"] = cur_files
+            if cur.get("files_checked_at"):
+                merged["files_checked_at"] = cur["files_checked_at"]
+            merged.pop("files_status", None)
+        elif inc.get("files_status"):
+            merged["files_status"] = inc["files_status"]
         by_hash[ih] = merged
 
     return list(by_hash.values())

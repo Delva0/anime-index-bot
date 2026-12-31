@@ -1359,6 +1359,161 @@ class TestStoreVerifierCompileAndE2E(unittest.TestCase):
         codes = {a.code for a in al}
         self.assertEqual(codes, {"oldpc_offline", "bili_auth_expired", "sukebei_proxy_unhealthy", "workflow_failed:sync-youtube.yml"})
 
+    def test_schema_v4_episode_catalog_bt_files_web_ep_map_and_sqlite(self) -> None:
+        import zipfile
+        from anime_index_bot.episode_resolver import parse_bili_pgc_season_ep_map
+        from anime_index_bot.episodes import (
+            EpisodeEntry,
+            extract_episode_key,
+            load_episode_catalog,
+            map_torrent_files_to_episodes,
+            parse_bangumi_episodes_zip,
+            write_episode_catalog,
+        )
+
+        # 1. Precision ep_key extractor guards
+        self.assertEqual(extract_episode_key("[LoliHouse] 葬送的芙莉莲 - 13 [WebRip 1080p HEVC-10bit][ABC12345].mkv"), "13")
+        self.assertEqual(extract_episode_key("Frieren.S01E12.5.1080p.WEB-DL.mkv"), "12.5")
+        self.assertEqual(extract_episode_key("86 -Eighty Six- - 05 [1080p].mkv", title_ignore_nums={"86"}), "5")
+        self.assertEqual(extract_episode_key("葬送的芙莉莲 第01话 冒险的终点"), "1")
+        self.assertEqual(extract_episode_key("[BeanSub] Title [SP02][1080p].mkv"), "sp:2")
+        self.assertEqual(extract_episode_key("Frieren Ep 01-04 Marathon.mp4"), "1-4")
+        self.assertIsNone(extract_episode_key("[LoliHouse] Title - NCOP01 [1080p].mkv"))
+        self.assertIsNone(extract_episode_key("葬送的芙莉莲 正式预告 PV2"))
+
+        # 2. Bangumi episode.jsonlines parsing + BT multi-file mapping + Season-2 offset + subfolder filtering
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            mdir = root / "manifest"
+            shards = mdir / "shards"
+            shards.mkdir(parents=True)
+
+            zpath = root / "dump.zip"
+            ep_rows = [
+                {"id": 1001 + i, "subject_id": 400602, "type": 0, "sort": i + 1, "name": f"Ep {i+1}", "name_cn": f"第{i+1}话", "airdate": "2023-10-01", "duration": "00:24:00"}
+                for i in range(13)
+            ] + [
+                {"id": 1999, "subject_id": 400602, "type": 2, "sort": 1, "name": "OP1", "name_cn": "", "airdate": "", "duration": "01:30"},  # OP ignored!
+            ]
+            with zipfile.ZipFile(zpath, "w") as zf:
+                zf.writestr("episode.jsonlines", "\n".join(json.dumps(r, ensure_ascii=False) for r in ep_rows))
+
+            parsed_eps = parse_bangumi_episodes_zip(zpath, allowed_bgm_ids={400602})
+            self.assertEqual(len(parsed_eps["bgm:400602"]), 13)
+            ep_out = mdir / "catalog_episodes.jsonl.gz"
+            write_episode_catalog(parsed_eps, ep_out)
+            reloaded_eps = load_episode_catalog(ep_out)
+            self.assertEqual(reloaded_eps["bgm:400602"][12].key, "13")
+            self.assertEqual(reloaded_eps["bgm:400602"][0].duration_sec, 1440)
+
+            # Build real bencoded .torrent with 13 episodes + NCOP + Season 2 folder (must exclude NCOP & Season 2!)
+            t_files = [
+                {b"length": 400_000_000, b"path": [b"Season 1", f"Frieren - {i:02d} [1080p].mkv".encode()]}
+                for i in range(1, 14)
+            ] + [
+                {b"length": 80_000_000, b"path": [b"Season 1", b"NCOP01.mkv"]},
+                {b"length": 400_000_000, b"path": [b"Season 2", b"Frieren S2 - 01 [1080p].mkv"]},
+                {b"length": 50_000, b"path": [b"Season 1", b"Frieren - 01.ass"]},
+            ]
+            raw_t, ih = _make_torrent({b"name": b"Frieren", b"piece length": 262144, b"pieces": b"\x00" * 20, b"files": t_files})
+            tc = verify_torrent_bytes(raw_t, expected_info_hash=ih)
+            self.assertTrue(tc.passed)
+
+            cat_item = CatalogItem(id="bgm:400602", bgm_id=400602, title="葬送的芙莉莲", orig="葬送のフリーレン", platform="TV", year=2023, date="2023-09-29")
+            mapped_files = map_torrent_files_to_episodes(tc, item=cat_item, episodes=reloaded_eps["bgm:400602"])
+            self.assertEqual(len(mapped_files), 13)
+            self.assertEqual(mapped_files[0][0], "1")
+            self.assertEqual(mapped_files[12][0], "13")
+            self.assertEqual(mapped_files[12][1], 12)
+            self.assertEqual(mapped_files[12][2], "Season 1/Frieren - 13 [1080p].mkv")
+
+            # Bilibili PGC covers ONLY Ep 1-12 (Ep 1 free, Ep 2-12 VIP; Ep 13 missing on Bilibili -> BT fills Ep 13!)
+            pgc_res = {
+                "episodes": [
+                    {"id": 700000 + i, "title": str(i), "long_title": f"第{i}话", "duration": 1440000, "status": 2 if i == 1 else 13, "badge": "" if i == 1 else "会员"}
+                    for i in range(1, 13)
+                ]
+            }
+            pgc_ep_map = parse_bili_pgc_season_ep_map(pgc_res)
+            self.assertEqual(len(pgc_ep_map), 12)
+            self.assertEqual(pgc_ep_map["1"]["access_tier"], "free_public")
+            self.assertEqual(pgc_ep_map["2"]["access_tier"], "vip_pgc")
+            self.assertNotIn("13", pgc_ep_map)
+
+            rec = _make_pool_record(
+                item_id="bgm:400602",
+                title="葬送的芙莉莲",
+                orig="葬送のフリーレン",
+                year=2023,
+                date="2023-09-29",
+                info_hash=ih,
+                release_title="[LoliHouse] 葬送的芙莉莲 / Sousou no Frieren [01-13 合集][1080p]",
+                published="2023-12-30",
+            )
+            rec["candidates"][0]["files"] = mapped_files
+            rec["web_sources"] = [
+                {
+                    "source_key": "bili_pgc:ss46123",
+                    "platform": "bilibili",
+                    "kind": "bili_pgc",
+                    "source_tier": "PGC",
+                    "access_tier": "vip_pgc",
+                    "stage": "stage1_pgc",
+                    "url": "https://www.bilibili.com/bangumi/play/ss46123",
+                    "segments": [["https://www.bilibili.com/bangumi/play/ss46123", [[0, 0]]]],
+                    "ep_map": pgc_ep_map,
+                    "title": "葬送的芙莉莲",
+                    "channel": "bilibili官方番剧",
+                    "eps": [12, 13],
+                    "height": 1080,
+                    "ttl": "long_term",
+                    "score": 125.0,
+                    "first_seen": "2026-12-31",
+                    "last_seen": "2026-12-31",
+                }
+            ]
+            upsert_manifest_records(shards, {rec["id"]: rec})
+
+            # Strict verifier must PASS and track v4 counts
+            rep = verify_manifest(mdir, today=_dt.date(2026, 12, 31), catalog_by_id={cat_item.id: cat_item})
+            self.assertTrue(rep.ok, f"Unexpected errors: {rep.errors}")
+            self.assertEqual(rep.stats["bt_candidates_with_files"], 1)
+            self.assertEqual(rep.stats["bt_mapped_files_total"], 13)
+            self.assertEqual(rep.stats["web_sources_with_ep_map"], 1)
+            self.assertEqual(rep.stats["web_mapped_episodes_total"], 12)
+
+            # Compile Schema v4 SQLite and verify exact per-episode mixed-source queries!
+            db_out = root / "dist" / "anime_pool.db"
+            cst = compile_sqlite(mdir, db_out)
+            self.assertEqual(cst["total_episodes"], 13)
+            self.assertEqual(cst["episodes_with_sources"], 13)
+            self.assertEqual(cst["total_episode_sources"], 25)  # 12 bili + 13 bt
+
+            conn = sqlite3.connect(str(db_out))
+            try:
+                # Ep 1: free Bilibili ep700001 first (ord=0), then exact BT file (ord=1)
+                ep1 = conn.execute(
+                    "SELECT platform, access_tier, url, file_index, file_path FROM episode_sources WHERE item_id='bgm:400602' AND ep_key='1' ORDER BY ord"
+                ).fetchall()
+                self.assertEqual(len(ep1), 2)
+                self.assertEqual(ep1[0], ("bilibili", "free_public", "https://www.bilibili.com/bangumi/play/ep700001", None, ""))
+                self.assertEqual(ep1[1][0], "bt")
+                self.assertEqual(ep1[1][3], 0)
+                self.assertEqual(ep1[1][4], "Season 1/Frieren - 01 [1080p].mkv")
+
+                # Ep 13: missing on Bilibili -> ONLY exact BT file_index=12 + file_path!
+                ep13 = conn.execute(
+                    "SELECT platform, info_hash, file_index, file_path, size_bytes FROM episode_sources WHERE item_id='bgm:400602' AND ep_key='13' ORDER BY ord"
+                ).fetchall()
+                self.assertEqual(ep13, [("bt", ih, 12, "Season 1/Frieren - 13 [1080p].mkv", 400_000_000)])
+
+                ep13_meta = conn.execute(
+                    "SELECT has_bt, has_bili, has_yt, source_count FROM episodes WHERE item_id='bgm:400602' AND ep_key='13'"
+                ).fetchone()
+                self.assertEqual(ep13_meta, (1, 0, 0, 1))
+            finally:
+                conn.close()
+
 
 if __name__ == "__main__":
     unittest.main()

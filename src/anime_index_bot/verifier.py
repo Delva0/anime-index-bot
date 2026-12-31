@@ -19,7 +19,7 @@ from typing import Any
 
 import httpx
 
-from . import SCHEMA_VERSION
+from . import SCHEMA_VERSION, SUPPORTED_SCHEMA_VERSIONS
 from .bencode import verify_torrent_bytes
 from .catalog import (
     CatalogItem,
@@ -30,6 +30,7 @@ from .catalog import (
     parse_iso_date,
     shard_name_for_item,
 )
+from .episodes import VALID_EP_KEY_RE
 from .rules import (
     DEFAULT_MAX_CANDIDATES,
     MIN_RELEVANCE_VERIFIED,
@@ -561,6 +562,10 @@ def verify_manifest(
         "ok_with_seeders": 0,
         "boxset_probes_total": 0,
         "tracker_degraded_items": 0,
+        "bt_candidates_with_files": 0,
+        "bt_mapped_files_total": 0,
+        "web_sources_with_ep_map": 0,
+        "web_mapped_episodes_total": 0,
     }
 
     def _err(code: str, iid: str, shard: str, msg: str) -> None:
@@ -596,8 +601,8 @@ def verify_manifest(
                 stats["total_items"] += 1
                 stats["boxset_probes_total"] += int(rec.get("boxset_probes") or 0)
 
-                if rec.get("schema_version") != SCHEMA_VERSION:
-                    _err("bad_schema_version", iid, sname, f"Expected schema_version={SCHEMA_VERSION}, got {rec.get('schema_version')!r}")
+                if rec.get("schema_version") not in SUPPORTED_SCHEMA_VERSIONS:
+                    _err("bad_schema_version", iid, sname, f"Expected schema_version in {sorted(SUPPORTED_SCHEMA_VERSIONS)}, got {rec.get('schema_version')!r}")
                 for req_key in ("title", "platform", "status", "checked_at", "candidates"):
                     if req_key not in rec:
                         _err("missing_field", iid, sname, f"Missing required field `{req_key}`")
@@ -751,6 +756,43 @@ def verify_manifest(
                     if not segs_ok:
                         _err("invalid_web_segments", iid, sname, f"web_sources[{w_idx}] malformed segments structure")
 
+                    # Schema v4: Validate optional explicit per-episode `ep_map`
+                    ep_map = ws.get("ep_map")
+                    if ep_map is not None:
+                        if not isinstance(ep_map, dict):
+                            _err("invalid_web_ep_map", iid, sname, f"web_sources[{w_idx}] ep_map must be dict")
+                        elif ep_map:
+                            stats["web_sources_with_ep_map"] += 1
+                            ep_ok = True
+                            for ek, eobj in ep_map.items():
+                                if not VALID_EP_KEY_RE.match(str(ek)) or not isinstance(eobj, dict):
+                                    ep_ok = False
+                                    break
+                                eu = str(eobj.get("url") or "")
+                                if wplat == "bilibili" and not re.match(r"^https://(?:www\.|m\.)?(?:bilibili\.com|b23\.tv)/", eu):
+                                    ep_ok = False
+                                    break
+                                if wplat == "youtube" and not re.match(r"^https://(?:www\.|m\.)?(?:youtube\.com|youtu\.be)/", eu):
+                                    ep_ok = False
+                                    break
+                                eacc = str(eobj.get("access_tier") or wacc)
+                                if eacc not in VALID_WEB_ACCESS_TIERS:
+                                    ep_ok = False
+                                    break
+                                erngs = eobj.get("ranges")
+                                if not (isinstance(erngs, list) and len(erngs) >= 1):
+                                    ep_ok = False
+                                    break
+                                for rng in erngs:
+                                    if not (isinstance(rng, list) and len(rng) == 2 and isinstance(rng[0], (int, float)) and isinstance(rng[1], (int, float)) and 0 <= rng[0] <= rng[1]):
+                                        ep_ok = False
+                                        break
+                                if not ep_ok:
+                                    break
+                                stats["web_mapped_episodes_total"] += 1
+                            if not ep_ok:
+                                _err("invalid_web_ep_map", iid, sname, f"web_sources[{w_idx}] malformed ep_map entry")
+
                 if not cands:
                     continue
 
@@ -802,6 +844,39 @@ def verify_manifest(
                     magnet = str(cand.get("magnet") or "")
                     if magnet and (not magnet.startswith("magnet:?") or normalize_info_hash(magnet) != ih):
                         _err("magnet_hash_mismatch", iid, sname, f"candidates[{c_idx}] magnet does not match info_hash `{ih}`")
+
+                    # Schema v4: Validate optional explicit BT `.torrent` per-episode `files`
+                    c_files = cand.get("files")
+                    if c_files is not None:
+                        if not isinstance(c_files, list):
+                            _err("invalid_bt_files", iid, sname, f"candidates[{c_idx}] files must be list")
+                        elif c_files:
+                            stats["bt_candidates_with_files"] += 1
+                            f_ok = True
+                            seen_f_keys: set[tuple[str, int]] = set()
+                            for fe in c_files:
+                                if not (
+                                    isinstance(fe, list)
+                                    and len(fe) == 4
+                                    and isinstance(fe[0], str)
+                                    and VALID_EP_KEY_RE.match(fe[0])
+                                    and isinstance(fe[1], int)
+                                    and fe[1] >= 0
+                                    and isinstance(fe[2], str)
+                                    and bool(fe[2].strip())
+                                    and isinstance(fe[3], int)
+                                    and fe[3] > 0
+                                ):
+                                    f_ok = False
+                                    break
+                                fk = (fe[0], fe[1])
+                                if fk in seen_f_keys:
+                                    f_ok = False
+                                    break
+                                seen_f_keys.add(fk)
+                                stats["bt_mapped_files_total"] += 1
+                            if not f_ok:
+                                _err("invalid_bt_files", iid, sname, f"candidates[{c_idx}] malformed files entry")
 
                     stitle = str(cand.get("title") or "")
                     is_pinned = bool(cand.get("pinned"))

@@ -6,6 +6,7 @@ on:
     paths:
       - "manifest/shards/**"
       - "manifest/overrides.json"
+      - "manifest/catalog_episodes.jsonl.gz"
   schedule:
     - cron: "0 6 * * *"
   workflow_dispatch:
@@ -67,13 +68,13 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HEAD_SHA: ${{ steps.check.outputs.head_sha }}
         run: |
-          NOTES="Automated Schema v3 unified anime pool (BT + Bilibili + YouTube).\n\n- Commit: \`${HEAD_SHA}\`\n- Built: $(date -u +%Y-%m-%dT%H:%M:%SZ)\n- Direct SQLite download: \`anime_pool.db\`"
+          NOTES="Automated Schema v4 unified anime pool (BT per-file + Bilibili PGC/UGC per-episode + YouTube per-episode + Bangumi episode catalog).\n\n- Commit: \`${HEAD_SHA}\`\n- Built: $(date -u +%Y-%m-%dT%H:%M:%SZ)\n- Direct SQLite download: \`anime_pool.db\`"
           if gh release view latest-pool >/dev/null 2>&1; then
             gh release upload latest-pool dist/anime_pool.db reports/audit_report.md --clobber
-            gh release edit latest-pool --target main --notes "$(printf "$NOTES")"
+            gh release edit latest-pool --target main --title "Latest Unified Anime Pool (Schema v4)" --notes "$(printf "$NOTES")"
           else
             gh release create latest-pool dist/anime_pool.db reports/audit_report.md \
               --target main \
-              --title "Latest Unified Anime Pool (Schema v3)" \
+              --title "Latest Unified Anime Pool (Schema v4)" \
               --notes "$(printf "$NOTES")"
           fi

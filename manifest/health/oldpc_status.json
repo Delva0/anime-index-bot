@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "runner": "old-win10",
-  "updated_at_utc": "2026-12-31T20:51:29Z",
+  "updated_at_utc": "2027-01-01T20:46:38Z",
   "overall_status": "degraded",
   "bili": {
     "status": "rate_limited",
@@ -9,25 +9,25 @@
     "login_failed_since_utc": null,
     "pgc_completed": true,
     "pgc_pages_used": 12,
-    "ups_completed": 59,
+    "ups_completed": 80,
     "ups_total": 121,
     "catchup_extra_pages": 0,
-    "items_updated": 1,
+    "items_updated": 11,
     "breaker_tripped": true,
-    "breaker_reason": "space_arc HTTP 412 (mid=104165835)",
-    "last_pgc_ok_utc": "2026-12-31T20:30:16Z",
+    "breaker_reason": "space_arc HTTP 412 (mid=400112035)",
+    "last_pgc_ok_utc": "2027-01-01T20:30:24Z",
     "last_up_ok_utc": "2026-12-31T13:02:27Z",
-    "consecutive_fails": 1
+    "consecutive_fails": 2
   },
   "sukebei": {
     "status": "ok",
-    "health_detail": "HTTP 200 (79069B)",
+    "health_detail": "HTTP 200 (79071B)",
     "delta_shards": 1,
-    "last_ok_utc": "2026-12-31T20:32:36Z",
+    "last_ok_utc": "2027-01-01T20:33:05Z",
     "consecutive_fails": 0
   },
   "run": {
-    "duration_sec": 1288.2,
+    "duration_sec": 995.2,
     "shards_changed": true
   }
 }
